@@ -2,6 +2,7 @@
 // configured. These tests are about the generic parts: who holds the queue, how titles are read, the
 // optional state file, the settings, and what the worker reads and launches.
 import { afterEach, assert, mockHost, mountWorker, test } from 'orca/testing'
+import { createHash, randomBytes } from 'node:crypto'
 import { BOTS, HOME, demoCli, demoHomes, demoSandbox, demoState } from '../demo/demo.mjs'
 import { creaBoard } from './board'
 import { COMANDI, dipendenzeVere, leggiCliAGiri, leggiMascotta, leggiSandbox, memoriaCli, ROUND_MS, type Dipendenze } from './fonti'
@@ -229,13 +230,13 @@ afterEach(async () => {
   await attivo?.deactivate()
   attivo = undefined
 })
-async function monta(f: Finte, settings: Record<string, unknown> = {}, storage: Record<string, any> = {}, apriBrowser?: (url: string) => Promise<void>) {
+async function monta(f: Finte, settings: Record<string, unknown> = {}, storage: Record<string, any> = {}) {
   const host = mockHost({
     results: { 'workspace.list': { workspaces: [], truncated: false }, 'terminal.focus': { focused: true }, 'workspace.open': { opened: true }, 'notifications.show': { delivered: true }, 'statusBar.update': { ok: true } },
     settings,
     storage
   })
-  const worker = await mountWorker({ default: (orca) => avvia(orca, f.dip, apriBrowser), deactivate }, { host, events: ['agent.status.changed', 'workspace.changed', 'workspace.created', 'workspace.removed'], commands: ['open-board'] })
+  const worker = await mountWorker({ default: (orca) => avvia(orca, f.dip), deactivate }, { host, events: ['agent.status.changed', 'workspace.changed', 'workspace.created', 'workspace.removed'], commands: ['open-board'] })
   attivo = worker
   return { host, worker }
 }
@@ -753,32 +754,107 @@ test('the status bar opens the standalone board without sidebar, editor or addit
   assert.deepEqual(m.capabilities.map((c: { kind: string }) => c.kind).sort(), ['agent:read', 'notifications:show', 'settings:own', 'storage:own', 'workspace:read', 'workspace:write'])
   assert.deepEqual(m.contributes.settings.map((x: { key: string }) => x.key), ['queueBot', 'titleFormat', 'laneOrder', 'animations', 'notifications', 'refreshSeconds', 'expectedBots', 'stateFile', 'orcaCli'])
   assert.deepEqual(Object.keys(m.contributes).sort(), ['commands', 'events', 'settings', 'statusBarItems'])
-  assert.equal(m.contributes.statusBarItems[0].command, 'open-board')
-  assert.equal(m.contributes.commands[0].id, 'open-board')
+  assert.deepEqual(m.contributes.statusBarItems.map((x: { command: string }) => x.command), ['open-board'])
+  assert.deepEqual(m.contributes.commands, [{ id: 'open-board', title: 'Regia: Open dashboard', when: 'workspace' }])
 })
 
+const WORKSPACE = 'identity:regia-workspace'
+const FOLDER = 'folder:regia-test'
+const digestOf = (secret: string) => createHash('sha256').update(secret).digest('hex')
+const browserSecret = () => randomBytes(32).toString('hex')
+const bearer = (secret: string) => ({ Authorization: 'Bearer ' + secret })
+
+function browserCli() {
+  type Tab = { browserPageId: string; url: string; secret: string }
+  const tabs = new Map<string, Tab[]>()
+  const calls: { executable: string; command: string; args: string[] }[] = []
+  let sequence = 0
+  let fail: string | undefined
+  let badOrigin = false
+  let malformedList = false
+  const lancia: Dipendenze['lancia'] = async (executable, args) => {
+    const command = args[0] === 'tab' ? args.slice(0, 2).join(' ') : args[0]
+    calls.push({ executable, command, args })
+    const value = (key: string) => args[args.indexOf(key) + 1]
+    const scope = args.indexOf('--worktree')
+    const workspace = value('--worktree')
+    assert.deepEqual(args.slice(scope), ['--worktree', workspace, '--environment', 'local', '--json'])
+    const current = tabs.get(workspace) ?? []
+    tabs.set(workspace, current)
+    if (command === fail) throw new Error('unexpected CLI stderr: /private/args #very-sensitive')
+    const ok = (result: unknown) => JSON.stringify({ id: 'test-request', ok: true, result })
+    if (command === 'tab list') return ok({ tabs: malformedList ? [null] : current.map(({ browserPageId, url }, index) => ({ browserPageId, url, index, active: true })) })
+    if (command === 'tab create') {
+      const url = value('--url')
+      assert.deepEqual(args.slice(2, scope), ['--url', url, '--focus'])
+      const browserPageId = `page_${++sequence}`
+      current.push({ browserPageId, url, secret: browserSecret() })
+      return ok({ browserPageId })
+    }
+    const page = current.find((tab) => tab.browserPageId === value('--page'))!
+    assert.ok(page, 'CLI targets an existing page in the selected workspace')
+    if (command === 'tab switch') {
+      assert.deepEqual(args.slice(2, scope), ['--page', page.browserPageId, '--focus'])
+      return ok({ switched: current.indexOf(page), browserPageId: page.browserPageId })
+    }
+    assert.equal(value('--expect-url'), page.url)
+    if (command === 'goto') {
+      assert.ok(args.includes('--no-effects'))
+      page.url = value('--url')
+      page.secret = browserSecret()
+      return ok({ url: page.url, title: 'Regia' })
+    }
+    assert.equal(command, 'eval')
+    assert.equal(value('--expression'), `import(location.origin + '/board.js').then(({ boardChallenge }) => boardChallenge())`)
+    return ok({ origin: badOrigin ? 'https://wrong.invalid/' : page.url, result: digestOf(page.secret) })
+  }
+  return {
+    tabs, calls, lancia,
+    fail: (command?: string) => { fail = command },
+    wrongOrigin: () => { badOrigin = true },
+    badList: (bad: boolean) => { malformedList = bad }
+  }
+}
+
+async function montaBoard(browser: ReturnType<typeof browserCli>) {
+  const f = finte(), readCli = f.dip.lancia
+  f.dip.lancia = (executable, args, timeout) => ['tab', 'eval', 'goto'].includes(args[0])
+    ? browser.lancia(executable, args, timeout)
+    : readCli(executable, args, timeout)
+  const { host, worker } = await monta(f, { orcaCli: '/configured/orca' })
+  const focus = (workspaceId?: string) => host.respond('workspace.readContext', workspaceId
+    ? { workspaceId, branch: 'main', displayName: 'Regia test', terminals: [] }
+    : null)
+  focus(WORKSPACE)
+  return { ...f, host, worker, focus }
+}
+
 test('the status command starts one local board, serves snapshots from memory, and shuts down with the worker', async () => {
-  const urls: URL[] = []
-  const f = finte()
-  const { worker } = await monta(f, {}, {}, async (url) => { urls.push(new URL(url)) })
+  const browser = browserCli()
+  const { worker, lanci } = await montaBoard(browser)
   const quadro = await worker.request('regia.aggiorna')
-  assert.equal(urls.length, 0)
-  assert.match(String(await worker.command('open-board')), /opened/)
+  assert.equal(browser.calls.length, 0)
+  const opened = await Promise.all([worker.command('open-board'), worker.command('open-board')])
+  assert.ok(opened.every((result) => result === 'Regia opened in this Orca workspace.'))
   await worker.command('open-board')
-  assert.equal(urls.length, 2)
-  const [url, again] = urls
-  assert.equal(url.href, again.href)
+  assert.deepEqual(browser.calls.map((c) => c.command), ['tab list', 'tab create', 'eval', 'tab list', 'tab switch', 'eval'])
+  assert.ok(browser.calls.every((c) => c.executable === '/configured/orca'))
+  const [tab] = browser.tabs.get(WORKSPACE)!
+  const url = new URL(tab.url)
   assert.equal(url.hostname, '127.0.0.1')
-  assert.match(url.hash, /^#[A-Za-z0-9_-]{43}$/)
-  const shell = await fetch(url.origin)
+  assert.equal(url.hash, '')
+  assert.match(url.search, /^\?regia=[0-9a-f-]{36}$/)
+  assert.ok(browser.calls.every(({ args }) => !args.join(' ').includes(tab.secret)))
+  const shell = await fetch(url)
   assert.equal(shell.status, 200)
   assert.match(shell.headers.get('Content-Security-Policy') ?? '', /frame-ancestors 'none'/)
   assert.match(await shell.text(), /src="\.\/regia\.js"/)
   assert.equal((await fetch(url.origin + '/board.js')).status, 200)
   const endpoint = url.origin + '/snapshot'
-  const headers = { Authorization: 'Bearer ' + url.hash.slice(1) }
+  const headers = bearer(tab.secret)
   assert.equal((await fetch(endpoint)).status, 401)
-  assert.equal((await fetch(endpoint + '?token=' + url.hash.slice(1))).status, 404)
+  assert.equal((await fetch(endpoint, { headers: bearer(digestOf(tab.secret)) })).status, 401)
+  assert.equal((await fetch(endpoint + '?token=' + tab.secret)).status, 404)
   assert.equal((await fetch(endpoint, { method: 'POST', headers })).status, 405)
   assert.equal((await fetch(endpoint, { headers: { ...headers, Origin: 'https://other.invalid' } })).status, 403)
   assert.equal((await fetch(url.origin + '/%2e%2e/orca-plugin.json', { headers })).status, 404)
@@ -795,29 +871,125 @@ test('the status command starts one local board, serves snapshots from memory, a
   const etag = prima.headers.get('ETag')!
   assert.equal((await fetch(endpoint, { headers: { ...headers, 'If-None-Match': etag } })).status, 304)
   assert.equal((await fetch(url.origin + '/regia.scelta', { headers })).status, 404)
-  const lanci = f.lanci.length
+  const total = lanci.length
   assert.equal((await fetch(url.origin + '/avatar/unknown', { headers })).status, 200)
-  assert.equal(f.lanci.length, lanci)
+  assert.equal(lanci.length, total)
   await worker.deactivate()
   attivo = undefined
   await assert.rejects(() => fetch(endpoint, { headers }))
 })
 
-test('the idle board stops listening and a later click creates a fresh session', async () => {
-  let url: URL | undefined
-  const board = creaBoard({ snapshot: () => null, avatar: () => null }, async (address) => { url = new URL(address) }, 40)
+test('the browser module proves possession without putting its bearer in the URL or browser storage', async () => {
+  const { readFile } = await import('node:fs/promises')
+  const source = await readFile(new URL('../panel/board.js', import.meta.url), 'utf8')
+  const pageGlobals = `
+    const matchMedia = () => ({ matches: false, addEventListener() {} })
+    const document = { documentElement: { classList: { toggle() {} } } }
+    let authorization
+    const fetch = async (path, options) => {
+      if (path !== '/snapshot') throw new Error('Unexpected fetch path')
+      authorization = options.headers.Authorization
+      return Response.json(null)
+    }
+    export const sentAuthorization = () => authorization
+  `
+  const moduleUrl = 'data:text/javascript;base64,' + Buffer.from(pageGlobals + source).toString('base64')
+  const before = await import(moduleUrl + '#before')
+  const after = await import(moduleUrl + '#after')
+  await before.snapshot()
+  await after.snapshot()
+  const header = before.sentAuthorization()
+  assert.match(header, /^Bearer [a-f0-9]{64}$/)
+  assert.equal(await before.boardChallenge(), digestOf(header.slice('Bearer '.length)))
+  assert.notEqual(after.sentAuthorization(), header)
+  assert.notEqual(await after.boardChallenge(), await before.boardChallenge())
+})
+
+test('Regia scopes its tab to the current workspace, reauthorizes a reload, and recreates a closed tab', async () => {
+  const browser = browserCli()
+  const { worker, focus } = await montaBoard(browser)
+  await worker.command('open-board')
+  const [first] = browser.tabs.get(WORKSPACE)!
+  focus(FOLDER)
+  await worker.command('open-board')
+  const [second] = browser.tabs.get(FOLDER)!
+  assert.notEqual(first.browserPageId, second.browserPageId)
+  const endpoint = new URL('/snapshot', first.url)
+  const firstSecret = first.secret
+  first.secret = browserSecret()
+  assert.equal((await fetch(endpoint, { headers: bearer(first.secret) })).status, 401)
+  focus(WORKSPACE)
+  await worker.command('open-board')
+  assert.equal((await fetch(endpoint, { headers: bearer(firstSecret) })).status, 401)
+  assert.equal((await fetch(endpoint, { headers: bearer(first.secret) })).status, 200)
+  browser.tabs.set(WORKSPACE, [{ ...first, url: 'https://example.invalid/' }])
+  await worker.command('open-board')
+  const last = browser.tabs.get(WORKSPACE)!.at(-1)!
+  assert.notEqual(last.browserPageId, first.browserPageId)
+  assert.equal((await fetch(endpoint, { headers: bearer(first.secret) })).status, 401)
+  assert.equal((await fetch(endpoint, { headers: bearer(second.secret) })).status, 200)
+  browser.tabs.get(WORKSPACE)!.pop() // The person closes the new Regia tab.
+  await worker.command('open-board')
+  assert.notEqual(browser.tabs.get(WORKSPACE)!.at(-1)!.browserPageId, last.browserPageId)
+  assert.ok(!browser.calls.some((c) => c.command === 'goto'))
+})
+
+test('the idle board stops listening and a later click reconnects the existing tab to a new listener', async () => {
+  const browser = browserCli()
+  const board = creaBoard({ snapshot: () => null, avatar: () => null }, browser.lancia, 100)
   try {
-    await board.apri()
-    const old = url!
-    await new Promise((resolve) => setTimeout(resolve, 90))
-    await assert.rejects(() => fetch(old.origin + '/snapshot'))
-    await board.apri()
-    assert.notEqual(url!.hash, old.hash)
-    const response = await fetch(url!.origin + '/snapshot', { headers: { Authorization: 'Bearer ' + old.hash.slice(1) } })
+    const rawId = 'repo::/project', scope = 'id:' + rawId
+    await board.apri(rawId, 'orca')
+    const [tab] = browser.tabs.get(scope)!
+    const old = { ...tab }
+    await new Promise((resolve) => setTimeout(resolve, 160))
+    await assert.rejects(() => fetch(new URL('/snapshot', old.url), { headers: bearer(old.secret) }))
+    await board.apri(rawId, 'orca')
+    assert.notEqual(tab.url, old.url)
+    assert.equal(tab.browserPageId, old.browserPageId)
+    assert.deepEqual(browser.calls.slice(-4).map((c) => c.command), ['tab list', 'tab switch', 'goto', 'eval'])
+    const response = await fetch(new URL('/snapshot', tab.url), { headers: bearer(old.secret) })
     assert.equal(response.status, 401)
   } finally {
     board.chiudi()
   }
+})
+
+test('the status command reports safe failures, and a partial create is reused after an eval failure', async () => {
+  const browser = browserCli()
+  const { worker, focus } = await montaBoard(browser)
+  const failure = /^Error: Cannot open the Regia board\. See the plugin logs\.$/
+  focus()
+  await assert.rejects(() => worker.command('open-board'), failure)
+  assert.equal(browser.calls.length, 0)
+  focus(WORKSPACE)
+  browser.fail('tab list')
+  await assert.rejects(() => worker.command('open-board'), failure)
+  assert.deepEqual(browser.calls.map((c) => c.command), ['tab list'])
+  browser.fail()
+  browser.badList(true)
+  await assert.rejects(() => worker.command('open-board'), failure)
+  assert.deepEqual(browser.calls.map((c) => c.command), ['tab list', 'tab list'])
+  browser.badList(false)
+  browser.fail('tab create')
+  await assert.rejects(() => worker.command('open-board'), failure)
+  assert.equal(browser.tabs.get(WORKSPACE)!.length, 0)
+  browser.fail('eval')
+  await assert.rejects(() => worker.command('open-board'), failure)
+  const [tab] = browser.tabs.get(WORKSPACE)!
+  assert.equal((await fetch(new URL('/snapshot', tab.url), { headers: bearer(tab.secret) })).status, 401)
+  browser.fail('tab switch')
+  await assert.rejects(() => worker.command('open-board'), failure)
+  browser.fail()
+  await worker.command('open-board')
+  assert.equal(browser.tabs.get(WORKSPACE)!.length, 1)
+  browser.wrongOrigin()
+  tab.secret = browserSecret()
+  await assert.rejects(() => worker.command('open-board'), failure)
+  assert.equal((await fetch(new URL('/snapshot', tab.url), { headers: bearer(tab.secret) })).status, 401)
+  const logs = JSON.stringify(worker.logs)
+  for (const step of ['workspace', 'list', 'create', 'authorize', 'switch']) assert.match(logs, new RegExp(`\\(${step}\\)`))
+  assert.equal(/very-sensitive|private\/args|127\.0\.0\.1|configured\/orca/.test(logs), false)
 })
 
 test('choices, no bot picked: a click sends nothing; the panel copies the answer and opens the chat', async () => {

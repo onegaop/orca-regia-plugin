@@ -1,11 +1,13 @@
-import { execFile } from 'node:child_process'
-import { randomBytes, timingSafeEqual } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
 import { createServer } from 'node:http'
+import type { Dipendenze } from './fonti'
 import type { Quadro } from './protocol'
 
 const HOST = '127.0.0.1'
 const IDLE_MS = 5 * 60_000
+const SHA256_HEX = /^[a-f0-9]{64}$/
+const CHALLENGE = `import(location.origin + '/board.js').then(({ boardChallenge }) => boardChallenge())`
 const assets = {
   '/': ['index.html', 'text/html; charset=utf-8'],
   '/regia.css': ['regia.css', 'text/css; charset=utf-8'],
@@ -30,11 +32,12 @@ type Fonti = {
 
 /** The browser only reads the worker's last published data. Requests never run a command or read user files. */
 async function serveBoard(fonti: Fonti, idleMs: number) {
+  // This instance ID identifies the tab in Orca's saved layout. It grants no access.
+  const root = '/?regia=' + randomUUID()
   const files = new Map(await Promise.all(Object.entries(assets).map(async ([path, [file, type]]) => [
-    path, { type, bytes: await readFile(new URL('../panel/' + file, import.meta.url)) }
+    path === '/' ? root : path, { type, bytes: await readFile(new URL('../panel/' + file, import.meta.url)) }
   ] as const)))
-  const token = randomBytes(32).toString('base64url')
-  const authorization = Buffer.from('Bearer ' + token)
+  const digests = new Map<string, string>()
   let authority = ''
   let idle: ReturnType<typeof setTimeout> | undefined
   let ultimo: Quadro | null = null
@@ -65,8 +68,9 @@ async function serveBoard(fonti: Fonti, idleMs: number) {
       res.writeHead(404).end()
       return
     }
-    const header = Buffer.from(req.headers.authorization ?? '')
-    if (header.length !== authorization.length || !timingSafeEqual(authorization, header)) {
+    const secret = /^Bearer ([a-f0-9]{64})$/.exec(req.headers.authorization ?? '')?.[1]
+    const digest = secret && createHash('sha256').update(secret).digest('hex')
+    if (!digest || ![...digests.values()].includes(digest)) {
       res.writeHead(401).end()
       return
     }
@@ -92,6 +96,7 @@ async function serveBoard(fonti: Fonti, idleMs: number) {
 
   function chiudi() {
     clearTimeout(idle)
+    digests.clear()
     server.close()
     server.closeAllConnections()
   }
@@ -117,47 +122,107 @@ async function serveBoard(fonti: Fonti, idleMs: number) {
   authority = HOST + ':' + address.port
   rinnova()
   return {
-    url: 'http://' + authority + '/#' + token,
+    url: 'http://' + authority + root,
     aperto: () => server.listening,
     rinnova,
+    autorizza(workspace: string, digest: string) {
+      digests.set(workspace, digest)
+      rinnova()
+    },
+    revoca: (workspace: string) => digests.delete(workspace),
     chiudi
   }
 }
 
-export function apriNelBrowser(url: string): Promise<void> {
-  const [comando, ...argomenti] = process.platform === 'darwin'
-    ? ['/usr/bin/open', url]
-    : process.platform === 'win32'
-      ? ['rundll32.exe', 'url.dll,FileProtocolHandler', url]
-      : ['xdg-open', url]
-  return new Promise((resolve, reject) => {
-    execFile(comando, argomenti, { windowsHide: true, timeout: 5_000 }, (errore) => {
-      // The URL contains the session token. Avoid surfacing execFile's command-line error text.
-      if (errore) reject(new Error('Cannot launch the default browser'))
-      else resolve()
-    })
-  })
+type BoardOpenStep = 'workspace' | 'listen' | 'list' | 'create' | 'switch' | 'navigate' | 'authorize' | 'stopped'
+
+export class BoardOpenError extends Error {
+  readonly step: BoardOpenStep
+
+  constructor(step: BoardOpenStep) {
+    super('Regia board open failed at ' + step)
+    this.step = step
+  }
 }
 
-export function creaBoard(fonti: Fonti, apri = apriNelBrowser, idleMs = IDLE_MS) {
+type Tab = { browserPageId: string; url: string }
+
+function isTab(tab: Partial<Tab> | null): tab is Tab {
+  return typeof tab?.browserPageId === 'string' && tab.browserPageId !== '' && typeof tab.url === 'string'
+}
+
+export function creaBoard(fonti: Fonti, lancia: Dipendenze['lancia'], idleMs = IDLE_MS) {
   let server: Awaited<ReturnType<typeof serveBoard>> | undefined
-  let lancio: Promise<void> | undefined
+  let avvio: ReturnType<typeof serveBoard> | undefined
+  const schede = new Map<string, Tab>()
+  const lanci = new Map<string, Promise<void>>()
   let fermo = false
+
+  async function listener() {
+    if (server?.aperto()) return server
+    avvio ??= serveBoard(fonti, idleMs).then((nuovo) => {
+      if (fermo) nuovo.chiudi()
+      return server = nuovo
+    }).catch(() => {
+      throw new BoardOpenError('listen')
+    }).finally(() => { avvio = undefined })
+    return avvio
+  }
+
+  async function apri(workspace: string, eseguibile: string) {
+    // CLI `active` refers to the caller's cwd. Use the focused workspace ID supplied by Orca.
+    const selettore = /^(identity|folder):/.test(workspace) ? workspace : 'id:' + workspace
+    const scope = ['--worktree', selettore, '--environment', 'local', '--json']
+    async function cli(step: BoardOpenStep, args: string[], timeout = 5_000): Promise<Record<string, unknown>> {
+      if (fermo) throw new BoardOpenError('stopped')
+      try {
+        const data = JSON.parse(await lancia(eseguibile, [...args, ...scope], timeout))
+        if (data?.ok === true && data.result && typeof data.result === 'object') return data.result
+      } catch {
+        // The child can echo its arguments, tab URLs or arbitrary output. Only expose the fixed step.
+      }
+      throw new BoardOpenError(step)
+    }
+
+    const listed = await cli('list', ['tab', 'list'])
+    const tabs = listed.tabs
+    if (!Array.isArray(tabs) || !tabs.every(isTab)) throw new BoardOpenError('list')
+    const board = await listener()
+    if (fermo) throw new BoardOpenError('stopped')
+    board.rinnova()
+    const previous = schede.get(workspace)
+    const current = tabs.find((tab) => tab.browserPageId === previous?.browserPageId &&
+      (tab.url === board.url || tab.url === previous.url)) ?? tabs.find((tab) => tab.url === board.url)
+    let page: string
+    if (current) {
+      page = current.browserPageId
+      const switched = await cli('switch', ['tab', 'switch', '--page', page, '--focus'])
+      if (switched.browserPageId !== page) throw new BoardOpenError('switch')
+      if (current.url !== board.url) {
+        await cli('navigate', ['goto', '--page', page, '--expect-url', current.url, '--url', board.url, '--no-effects'])
+      }
+    } else {
+      board.revoca(workspace)
+      const created = await cli('create', ['tab', 'create', '--url', board.url, '--focus'], 18_000)
+      if (typeof created.browserPageId !== 'string' || !created.browserPageId) throw new BoardOpenError('create')
+      page = created.browserPageId
+    }
+    schede.set(workspace, { browserPageId: page, url: board.url })
+
+    const challenge = await cli('authorize', ['eval', '--page', page, '--expect-url', board.url, '--expression', CHALLENGE])
+    if (fermo || !board.aperto()) throw new BoardOpenError('stopped')
+    if (challenge.origin !== board.url || typeof challenge.result !== 'string' || !SHA256_HEX.test(challenge.result)) {
+      throw new BoardOpenError('authorize')
+    }
+    board.autorizza(workspace, challenge.result)
+  }
+
   return {
-    apri() {
+    apri(workspace: string, eseguibile: string) {
+      let lancio = lanci.get(workspace)
       if (!lancio) {
-        lancio = (async () => {
-          if (fermo) return
-          if (!server?.aperto()) server = await serveBoard(fonti, idleMs)
-          if (fermo) return server.chiudi()
-          server.rinnova()
-          try {
-            await apri(server.url)
-          } catch (errore) {
-            server.chiudi()
-            throw errore
-          }
-        })().finally(() => { lancio = undefined })
+        lancio = apri(workspace, eseguibile).finally(() => { lanci.delete(workspace) })
+        lanci.set(workspace, lancio)
       }
       return lancio
     },

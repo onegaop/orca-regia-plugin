@@ -7,7 +7,7 @@
 // mandargli con la CLI di Orca la scelta premuta su un'opzione della coda (`regia.scelta`). Non scrive ad
 // agenti o terminali e non risponde agli item.
 import type { OrcaWorkerApi } from 'orca/worker'
-import { apriNelBrowser, creaBoard } from './board'
+import { BoardOpenError, creaBoard } from './board'
 import { CASE_BOT, comandiARotazione, dipendenzeVere, eseguibileBuono, espandi, FILE_DI_CASA, ID_BOT, leggiCliAGiri, leggiFoto, leggiItem, leggiMotore, leggiRegistro, leggiSandbox, mandaScelta, memoriaCli, SANDBOX, type Dipendenze } from './fonti'
 import { attesaNuove, botScelteDa, chiaveScelta, componi, corto, destinoScelte, fotoDi, messaggioScelta, normaCli, normaDomanda, normaMotore, normaSandbox, proveFinite, quesitiDi, richiestaScelta, scelteVive, testoAvviso, voceBarra, type FotoBot, type ParteCli } from './norma'
 import { impostazioniDa, type Impostazioni } from './opzioni'
@@ -40,7 +40,7 @@ const CHIAVE_BOT = 'scelte.bot'
 
 let ferma: (() => void) | null = null
 
-export function avvia(orca: OrcaWorkerApi, dip: Dipendenze = dipendenzeVere(), apriBrowser = apriNelBrowser): void {
+export function avvia(orca: OrcaWorkerApi, dip: Dipendenze = dipendenzeVere()): void {
   let quadro: Quadro | null = null
   let inCorso: Promise<Quadro> | null = null
   let timer: { annulla: () => void } | null = null
@@ -65,7 +65,7 @@ export function avvia(orca: OrcaWorkerApi, dip: Dipendenze = dipendenzeVere(), a
     const sua = bot ? fotoDi(foto, bot)?.sua : null
     return sua ? { impronta: sua.impronta, url: sua.url } : null
   }
-  const board = creaBoard({ snapshot: () => quadro, avatar }, apriBrowser)
+  const board = creaBoard({ snapshot: () => quadro, avatar }, dip.lancia)
   // La sandbox degli audit: le prove vive e quelle appena finite. Null: su questa macchina non c'è.
   let sandbox: { prove: Prova[] } | null = null
   let barra = ''
@@ -510,10 +510,14 @@ export function avvia(orca: OrcaWorkerApi, dip: Dipendenze = dipendenzeVere(), a
 
   orca.commands.register('open-board', async () => {
     try {
-      await board.apri()
-      return 'Regia opened in your default browser.'
-    } catch {
-      orca.log('Regia board could not start or open the default browser.')
+      const context = await orca.host.call('workspace.readContext')
+      if (!context?.workspaceId) throw new BoardOpenError('workspace')
+      const percorso = await orca.settings.get('orcaCli').catch(() => '')
+      const eseguibile = eseguibileBuono(dip, typeof percorso === 'string' ? percorso : '', memoria)
+      await board.apri(context.workspaceId, eseguibile)
+      return 'Regia opened in this Orca workspace.'
+    } catch (error) {
+      orca.log('Regia board could not open in Orca (' + (error instanceof BoardOpenError ? error.step : 'workspace') + ').')
       throw new Error('Cannot open the Regia board. See the plugin logs.')
     }
   })

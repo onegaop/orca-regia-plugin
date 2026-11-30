@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased (onegaop fork)
+
+- Open **Regia** in the current workspace's built-in Orca browser. A second click focuses its existing tab. Closing the tab lets the next click open a new one.
+- Authorize the read-only dashboard through the tab's in-memory credential. Orca saves a public dashboard URL, and failure logs identify the failed opening step.
+
 ## 0.8.8 (onegaop fork)
 
 - Click **Regia** in the Orca status bar to open the dashboard in your default browser. The standalone board replaces the editor entry and uses the full browser window.

@@ -3,7 +3,7 @@
   "id": "regia",
   "name": "Regia (onegaop fork)",
   "version": "0.8.8",
-  "description": "A read-only control room for your Orca bots. Click Regia in the desktop status bar to open the live local dashboard in your default browser.",
+  "description": "A read-only control room for your Orca bots. Click Regia in the desktop status bar to open the live dashboard in your Orca workspace.",
   "author": {
     "name": "cryptosecco"
   },
@@ -63,7 +63,7 @@
       {
         "id": "open-board",
         "title": "Regia: Open dashboard",
-        "when": "global"
+        "when": "workspace"
       }
     ],
     "statusBarItems": [

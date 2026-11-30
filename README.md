@@ -40,9 +40,11 @@ Orca answers with what the plugin would be granted and a command to approve it. 
 
 This is the onegaop fork of cryptosecco’s MIT-licensed Regia. Needs Orca 1.4.259 or newer. English only, for now.
 
-In Orca Desktop, click **Regia** in the bottom status bar or run **Regia: Open dashboard** from the command palette. It opens in the default browser, where it can use the full window.
+In Orca Desktop, open a workspace and click **Regia** in the bottom status bar. The full dashboard opens in an Orca browser tab in that workspace. Click **Regia** again to bring its tab to the front. If you close the tab, the next click opens it again.
 
-The click starts the dashboard listener on `127.0.0.1` with a random port and a session token. The page reads the latest in-memory snapshot, and **Refresh view** reloads that snapshot at once. The listener closes on worker shutdown or after five minutes without an authenticated request. Click **Regia** again to reopen it.
+The click starts a listener on `127.0.0.1` with a random port. The tab keeps its read credential in the live page's memory. The browser URL saved by Orca contains only a public dashboard ID. **Refresh view** reads the latest in-memory snapshot and a click on **Regia** reconnects a page after a browser reload. The listener closes on worker shutdown or after five minutes without an authenticated request. If the worker has restarted, click **Regia** for a fresh tab and close any old disconnected tab.
+
+The opening flow has been checked against the Orca 1.4.320 CLI. It uses `tab list`, `tab create`, `tab switch` and URL-guarded `eval`, with `goto` to reconnect an open tab after listener expiry. If Orca shows a command failure, `orca plugin logs onegaop.regia` identifies the failed step. The status bar uses a contributed command, which Orca also lists in its command palette.
 
 If the dashboard shows **Bots: the CLI is not answering**, run `orca plugin logs onegaop.regia`. The `bot list` log records the failure reason, elapsed time, cache age and retry delay, as well as recovery. It excludes CLI output and the executable path.
 
@@ -151,6 +153,8 @@ orca plugin test . --json
 ```
 
 `src/generic.test.ts` runs the plugin on invented data (`demo/demo.mjs`) with nothing configured, and checks what the worker reads, launches and calls. The bots, projects and people in that file are made up.
+
+The workspace-board checks cover tab placement and reuse, reopening after closure, the browser's in-memory credential and CLI failures.
 
 ## How it is made
 

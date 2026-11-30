@@ -1,13 +1,10 @@
-// The fragment keeps the session token out of HTTP requests, referrers and server logs.
-const fragment = location.hash.slice(1)
-let token = fragment
-try {
-  if (fragment) {
-    sessionStorage.setItem('regia.session', fragment)
-    history.replaceState(null, '', '/')
-  } else token = sessionStorage.getItem('regia.session') || ''
-} catch {
-  // A browser that disables session storage can still open the original URL.
+const hex = (bytes) => Array.from(bytes, (byte) => byte.toString(16).padStart(2, '0')).join('')
+const token = hex(crypto.getRandomValues(new Uint8Array(32)))
+
+// Orca's guarded eval reads only this digest. The bearer stays in the live document's memory.
+export async function boardChallenge() {
+  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(token))
+  return hex(new Uint8Array(digest))
 }
 
 const light = matchMedia('(prefers-color-scheme: light)')
