@@ -6,7 +6,7 @@ Open the full read-only Regia board from the status bar in the focused Orca work
 
 ## Current State / Progress / Next Action / Blockers
 
-Terra confirmed the browser surface in an isolated 1.4.320 desktop. One run logged an authorization failure and another fresh profile did not render within its 20.204-second observation window. The worker now waits for the document and handles bounded transient authorization failures. The coordinator's Terra worker owns the desktop rerun.
+The desktop rerun passed on three fresh isolated Orca 1.4.320 profiles using candidate `a6354bd`. That accepted runtime is the basis of the fork's `v0.8.9` release.
 
 ## Discoveries / Failed Approaches
 
@@ -34,7 +34,7 @@ For the follow-up, 47 plugin tests, `plugin check`, production TypeScript and `g
 
 ### Isolated desktop acceptance
 
-Use Orca 1.4.320 in a disposable macOS user or VM with two synthetic workspaces and a fresh application profile. Set the same temporary path for the app's `--user-data-dir` and for the CLI's `ORCA_USER_DATA_PATH`, then use `--environment local` with the CLI. Confirm the temporary profile owns the runtime and use only that profile to dev-load the branch and approve its fingerprint.
+Use Orca 1.4.320 with its E2E disposable home and fresh application profile, or a disposable macOS login or VM with a fresh profile. Match the CLI's `ORCA_USER_DATA_PATH` to the test app and use `--environment local`. Confirm the test profile owns the runtime before dev-loading the plugin and approving its fingerprint. Use synthetic workspaces.
 
 1. Click **Regia** at the bottom of the first workspace. Confirm that a built-in browser tab shows the full Regia layout and that the system browser and right sidebar do not open. Check Overview, Queue, Office, and **Refresh view**. Queue options should be readable text.
 2. Select another tab in that workspace and click **Regia** twice. Confirm the same browser page ID in `orca tab list --worktree <selector> --json`. Repeat from the second workspace and verify a different page ID. Close the first workspace's Regia tab and confirm that clicking again creates exactly one new tab there.
@@ -43,6 +43,14 @@ Use Orca 1.4.320 in a disposable macOS user or VM with two synthetic workspaces 
 
 For the authorization rerun, give the first click up to 30 seconds and record the first rendered check, logical tab presence and sanitized plugin log. Let the repeat-click command settle before closing that tab. A final failure record now identifies `create` versus `authorize`, its reason and, for authorization, the attempt count and elapsed time. This distinguishes a slow creation, a guest without a committed URL, a closed or remounted tab, an unexpected origin, and a subprocess timeout without collecting the URL or page contents.
 
+Three fresh profiles in packaged Orca 1.4.320 passed the click-through with `a6354bd`. Full first renders were 2.790, 2.789, and 2.790 seconds. After focusing a different browser tab, Regia focused the same page without adding a duplicate. Closing it and clicking again produced a new page in 2.430, 2.423, and 2.442 seconds. Refresh view completed its snapshot request with HTTP 304 for the unchanged data. There were no plugin errors in these rounds. The test confirmed the isolated app and CLI owned the same runtime, then unloaded the plugin and stopped the test app each time. An earlier run of the test driver stopped on a terminal label after the first render. The completed runs switched focus with a synthetic browser tab instead. Evidence is in `/private/tmp/regia-e2e-check-1130/dashboard-a6354-{2,3,4}.png`.
+
+Additional workspace scoping, authorization denial, idle expiry and worker shutdown were checked in the automated suites. They were outside the repeat desktop click-through. The coordinator reran all 47 plugin tests successfully.
+
+### Plugin release
+
+The release commit adds the `0.8.9` manifest version, changelog and acceptance record to `a6354bd9206565df777f196b2b1e4b2075cab8dc`. The authorized destination is the public fork `onegaop/orca-regia-plugin` (repository ID `1477614484`). The `main` branch and `v0.8.9` tag should resolve to the same release commit. Release verification includes the Orca plugin checks and a fresh Git fetch of the public tag to read its manifest.
+
 ## Outcomes & Retrospective
 
-The status bar uses the browser surface already provided by Orca and adds no plugin capability. The original desktop click-through has passed once. The authorization follow-up still needs repeated fresh-profile verification.
+The status bar uses Orca's browser surface and adds no plugin capability. The first open, focus, close and reopen, and refresh passed repeatedly in the isolated desktop. The earlier one-off timeout did not recur in the three completed runs and its specific cause remains unconfirmed. A tab persisted across a worker restart may still show its previous disconnected listener. A fresh click opens the new dashboard. The release covers the plugin source and tag only.

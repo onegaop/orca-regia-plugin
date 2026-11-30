@@ -2,7 +2,7 @@
   "manifestVersion": 2,
   "id": "regia",
   "name": "Regia (onegaop fork)",
-  "version": "0.8.8",
+  "version": "0.8.9",
   "description": "A read-only control room for your Orca bots. Click Regia in the desktop status bar to open the live dashboard in your Orca workspace.",
   "author": {
     "name": "cryptosecco"
