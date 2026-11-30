@@ -7,6 +7,7 @@
 // mandargli con la CLI di Orca la scelta premuta su un'opzione della coda (`regia.scelta`). Non scrive ad
 // agenti o terminali e non risponde agli item.
 import type { OrcaWorkerApi } from 'orca/worker'
+import { apriNelBrowser, creaBoard } from './board'
 import { CASE_BOT, comandiARotazione, dipendenzeVere, eseguibileBuono, espandi, FILE_DI_CASA, ID_BOT, leggiCliAGiri, leggiFoto, leggiItem, leggiMotore, leggiRegistro, leggiSandbox, mandaScelta, memoriaCli, SANDBOX, type Dipendenze } from './fonti'
 import { attesaNuove, botScelteDa, chiaveScelta, componi, corto, destinoScelte, fotoDi, messaggioScelta, normaCli, normaDomanda, normaMotore, normaSandbox, proveFinite, quesitiDi, richiestaScelta, scelteVive, testoAvviso, voceBarra, type FotoBot, type ParteCli } from './norma'
 import { impostazioniDa, type Impostazioni } from './opzioni'
@@ -39,7 +40,7 @@ const CHIAVE_BOT = 'scelte.bot'
 
 let ferma: (() => void) | null = null
 
-export function avvia(orca: OrcaWorkerApi, dip: Dipendenze = dipendenzeVere()): void {
+export function avvia(orca: OrcaWorkerApi, dip: Dipendenze = dipendenzeVere(), apriBrowser = apriNelBrowser): void {
   let quadro: Quadro | null = null
   let inCorso: Promise<Quadro> | null = null
   let timer: { annulla: () => void } | null = null
@@ -59,6 +60,12 @@ export function avvia(orca: OrcaWorkerApi, dip: Dipendenze = dipendenzeVere()): 
   let workspaces: any[] | null = null
   // Le foto profilo dei bot: restano le ultime lette se una lettura fallisce.
   let foto: FotoBot[] = []
+  function avatar(id: string) {
+    const bot = quadro?.bot.find((b) => b.id === id)
+    const sua = bot ? fotoDi(foto, bot)?.sua : null
+    return sua ? { impronta: sua.impronta, url: sua.url } : null
+  }
+  const board = creaBoard({ snapshot: () => quadro, avatar }, apriBrowser)
   // La sandbox degli audit: le prove vive e quelle appena finite. Null: su questa macchina non c'è.
   let sandbox: { prove: Prova[] } | null = null
   let barra = ''
@@ -215,7 +222,8 @@ export function avvia(orca: OrcaWorkerApi, dip: Dipendenze = dipendenzeVere()): 
       const voce = voceBarra(nuovo)
       if (JSON.stringify(voce) !== barra) {
         try {
-          await orca.host.call('statusBar.update', { id: VOCE, ...voce })
+          const tooltip = ('Open Regia board\n' + voce.tooltip).slice(0, 256)
+          await orca.host.call('statusBar.update', { id: VOCE, ...voce, tooltip })
           barra = JSON.stringify(voce)
         } catch (e) {
           orca.log('barra di stato: ' + messaggio(e))
@@ -497,9 +505,17 @@ export function avvia(orca: OrcaWorkerApi, dip: Dipendenze = dipendenzeVere()): 
   // foto già lette dalle case dei bot, e da qui non parte nessuna lettura di file.
   orca.panels.handle('regia.foto', async (chiesta) => {
     const id = typeof chiesta?.bot === 'string' ? chiesta.bot : ''
-    const bot = id ? quadro?.bot.find((b) => b.id === id) : undefined
-    const sua = bot ? fotoDi(foto, bot)?.sua : null
-    return sua ? { impronta: sua.impronta, url: sua.url } : null
+    return id ? avatar(id) : null
+  })
+
+  orca.commands.register('open-board', async () => {
+    try {
+      await board.apri()
+      return 'Regia opened in your default browser.'
+    } catch {
+      orca.log('Regia board could not start or open the default browser.')
+      throw new Error('Cannot open the Regia board. See the plugin logs.')
+    }
   })
 
   // Il registro di una prova della sandbox. Il pannello dà solo l'id di una prova del quadro: il nome del
@@ -519,6 +535,7 @@ export function avvia(orca: OrcaWorkerApi, dip: Dipendenze = dipendenzeVere()): 
 
   ferma = () => {
     viva = false
+    board.chiudi()
     timer?.annulla()
     for (const occhio of occhi.values()) occhio.chiudi()
     occhi.clear()

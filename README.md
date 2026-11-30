@@ -1,8 +1,8 @@
 # Regia
 
-A control room for your [Orca](https://github.com/stablyai/orca) bots, in a workspace editor tab. It answers four questions without opening a chat: what is waiting on you, what is in the queue, who is working on what, and how work flows between bots, workers and pull requests.
+A control room for your [Orca](https://github.com/stablyai/orca) bots, in your browser. It answers four questions without opening a chat: what is waiting on you, what is in the queue, who is working on what, and how work flows between bots, workers and pull requests.
 
-It only shows, with one exception you turn on yourself: if you pick a bot in the Queue's **Send choices to** menu, a click on an option of a question sends your choice to that bot, once. With nobody picked (the default) it sends nothing, ever. It never writes to an agent or a terminal, never answers an item by itself, and never presses a permission for you. Any other click takes Orca to a chat, a terminal or a workspace.
+The standalone dashboard is read-only. Open it by clicking **Regia** in the Orca desktop status bar.
 
 ![The Overview: you at the top, the bot that holds the queue, the other bots, the agents they started and the pull requests](assets/overview-dark.webp)
 
@@ -13,17 +13,17 @@ The pictures on this page are mock-ups: the panel itself, on invented bots and p
 | View | What it shows |
 |---|---|
 | **Overview** | A diagram of who hands work to whom: you, the bots, the agents each bot started, the pull requests. Dashes flow toward whoever receives the work; amber means something waits on you. Below it, one card per bot: what it is doing now, its open items, the agents it started, its next automation, the last thing it said. |
-| **Queue** | "Decide now": up to five items that wait on your answer, each question with its options as buttons (the recommended one marked). Then every open item in lanes, by priority and deadline. See "Choices" below for what a button does. |
+| **Queue** | "Decide now": up to five items that wait on your answer, each question with its options (the recommended one marked). Then every open item in lanes, by priority and deadline. |
 | **Flows** | The same diagram, and the recent messages between bots, coordinators and workers: subject and first line. |
-| **Office** | A map seen from above: one room per project, one avatar per bot and agent. A bot is one avatar however many chats it has, showing its most active one; the workers it started are agents of their own. Who is working sits at a desk, who waits on you has a question mark, the others rest on the couch. A click on an avatar opens its card, with the button for its chat or terminal. The list of before is one click away ("list"). |
+| **Office** | A map seen from above: one room per project, one avatar per bot and agent. A bot is one avatar however many chats it has, showing its most active one; the workers it started are agents of their own. Who is working sits at a desk, who waits on you has a question mark, the others rest on the couch. A click on an avatar opens its detail card. The list of before is one click away ("list"). |
 
 Above every view, a scoreboard counts the agents working now, then by provider (only providers with someone at work), and those waiting on you or failing. Hovering or pressing a number lists exactly those agents, and from there one click goes to the agent or to the Office already filtered. Providers are shown by the mark of the CLI the agent runs where the vendor's rules allow it (the `>_` of Codex, the mark of Grok CLI), and by a plain shape with the name written next to it otherwise (Claude Code, Gemini CLI). See "CLI marks" below.
 
 The header stays silent while everything arrives: a line appears only when a source stops answering. Long explanations sit behind "how to read this". A status bar item shows how many decisions wait ("Regia · 3 to decide · 1 today"), and a desktop notification tells you when something new is waiting; it is never repeated for the same thing.
 
-If you run third-party code in an audit sandbox that writes status files (see "The audit sandbox" below), the panel shows it: "2 in sandbox" and "3 blocked" in the scoreboard, a lock on whoever is running something, a fenced **Sandbox** room in the Office that they walk into while the run goes, a red flash at every blocked attempt, and on a click the run itself, live, then its log. Without such a sandbox none of this appears.
+If you run third-party code in an audit sandbox that writes status files (see "The audit sandbox" below), the panel shows it: "2 in sandbox" and "3 blocked" in the scoreboard, a lock on whoever is running something, a fenced **Sandbox** room in the Office that they walk into while the run goes, a red flash at every blocked attempt, and on a click the live run summary. Without such a sandbox none of this appears.
 
-The panel updates by itself every few seconds, follows Orca's light or dark theme, and stops its animations when your system asks to reduce motion.
+The dashboard updates by itself every few seconds while visible, follows the system light or dark theme, and stops its animations when your system asks to reduce motion.
 
 | | |
 |---|---|
@@ -40,7 +40,9 @@ Orca answers with what the plugin would be granted and a command to approve it. 
 
 This is the onegaop fork of cryptosecco’s MIT-licensed Regia. Needs Orca 1.4.259 or newer. English only, for now.
 
-To open the live dashboard, use **New Regia Dashboard** from the tab bar’s **+** menu or the command palette in a workspace. It creates an untitled `.regia-board` buffer that you can close without saving.
+In Orca Desktop, click **Regia** in the bottom status bar or run **Regia: Open dashboard** from the command palette. It opens in the default browser, where it can use the full window.
+
+The click starts the dashboard listener on `127.0.0.1` with a random port and a session token. The page reads the latest in-memory snapshot, and **Refresh view** reloads that snapshot at once. The listener closes on worker shutdown or after five minutes without an authenticated request. Click **Regia** again to reopen it.
 
 If the dashboard shows **Bots: the CLI is not answering**, run `orca plugin logs onegaop.regia`. The `bot list` log records the failure reason, elapsed time, cache age and retry delay, as well as recovery. It excludes CLI output and the executable path.
 
@@ -52,33 +54,24 @@ It asks Orca for six capabilities:
 
 | Capability | Used for |
 |---|---|
-| `workspace:read` | listing workspaces, to take you to one on a click; hearing when one changes |
+| `workspace:read` | list workspaces and receive updates when they change |
 | `agent:read` | hearing when an agent's status changes, to refresh at once |
-| `workspace:write` | open a workspace or focus a terminal when you click a card |
+| `workspace:write` | supports the legacy Orca-frame navigation handler |
 | `notifications:show` | the desktop notification; a setting turns it off |
-| `storage:own` | remembering which waits you were already told about, which lanes you collapsed, which bot receives your choices, and which choices were already sent |
+| `storage:own` | remember notifications and retain legacy plugin preferences |
 | `settings:own` | reading the settings below |
 
 ### What it reads
 
-- **The `orca` CLI**, up to three concurrent refresh reads from a fixed list of nine read commands: `bot list`, `bot item list`, `bot work list`, `bot chats`, `worktree ps`, `automations list`, `orchestration inbox`, `orchestration worker-list`, and `bot item show <number>` (only right before sending a choice). A bot enters a command only by its id.
+- **The `orca` CLI**, up to three concurrent refresh reads from a fixed list of dashboard read commands: `bot list`, `bot item list`, `bot work list`, `bot chats`, `worktree ps`, `automations list`, `orchestration inbox` and `orchestration worker-list`. A bot enters a command only by its id.
 - **`~/.orca/bots/<bot>/bot.json`**, for the bot's id, name and avatar; and the bot's uploaded picture in that folder, if it has one (up to 1 MB, checked to be a real image, links refused).
 - **Orca's own mascot pictures**, from the Orca app on your machine, for bots that use one. The plugin does not ship them.
-- **`~/orca/sandbox/`, only if that folder exists**: the status files in `attive/` (only `*.json`, up to 64 kB each, links refused) and, when you open a finished run, its log in `registri/` (only a `.log` file named by that run's status file, up to 512 kB). See "The audit sandbox". If the folder is not there, nothing in it is read or watched.
+- **`~/orca/sandbox/`, only if that folder exists**: the status files in `attive/` (only `*.json`, up to 64 kB each, links refused). See "The audit sandbox". If the folder is not there, nothing in it is read or watched.
 - **Nothing else.** In particular, no file of your projects.
 
 Messages between agents are read whole by the worker and cut to subject and first line before anything is shown or stored. Prompts, tool input and terminal previews are dropped.
 
-### What it sends, and only when you ask
-
-One command writes, and only when you picked a bot in the Queue's **Send choices to** menu and you click an option of a question: `orca orchestration send --from regia --to bot:<id> [--item <number>] --type status --subject "Regia · choice · item <number>" --body-file -`. It sends a status message to that bot (in the item's chat when the item is that bot's, in its Home chat otherwise) with the item, the question, the option you clicked with its exact label, and the time. The text comes only from the item as Orca has it, read again a moment before; the message body goes on standard input, never on the command line. No capability covers this: it is the CLI the plugin already runs. See "Choices".
-
-### What it never does
-
-- No network: it makes no request to any server, and Orca's panel frame has no network anyway.
-- No telemetry, analytics or tracking of any kind.
-- No dependencies: no package is installed, nothing is downloaded, there is no build step.
-- No writing outside its own storage in Orca. It creates and changes no file.
+The browser reads snapshots and avatars from Regia’s loopback listener. The plugin has no telemetry or external dashboard service.
 
 ## Settings
 
@@ -95,17 +88,6 @@ Everything works with nothing set. Settings → Plugins → Regia:
 | **Bots not there yet** | empty | Names shown dashed in the diagram until a bot with that name exists. |
 | **State file (optional)** | empty | See "The optional state file" below. Empty: off. |
 | **Orca CLI executable** | empty | Only if `orca` is somewhere unusual. Empty: Orca's own CLI, then `orca` on the PATH. |
-
-### Choices
-
-In the Queue every option of a question is a button, one per line, with the recommended one marked. An item with several questions gets one group of buttons per question.
-
-The bot that receives your choices is picked in the Queue, in the **Send choices to** menu under "Decide now": nobody (the default) or one of your bots. The pick is kept in the plugin's own storage; picking a bot sends nothing.
-
-- **Nobody picked (the default).** Nothing is sent. A click marks your choice on the card, copies the answer to the clipboard when the panel is allowed to ("Item 12: One more review round"), and opens the chat of the bot that asked, where you paste or write it.
-- **A bot picked.** A click sends your choice to that bot as a status message, once: the item, the question, the option with its exact label, the time. The plugin first reads the item again; if the question changed or the item no longer waits on you, nothing is sent and the card says so. While it goes out and afterwards the buttons of that question are off; the card shows "Sending…", then "✓ Sent to <bot> at 10:42", or "Not sent: <why>" and you can try again. A choice is remembered (in the plugin's storage) until the item stops waiting on you or asks something else, so a double click, a second panel or a restart never sends it twice. The card stays until the bot updates the item.
-- It is up to the bot to record the choice on the item; Orca gives plugins no way to answer an item for you. Nothing is ever chosen for you, not even the recommended option.
-- A question you can answer with several options sends each option on its own.
 
 ### Titles
 
@@ -130,9 +112,8 @@ There is no setting for it. At every round the worker looks whether `~/orca/sand
 If it exists, the worker reads, and only reads, what a sandbox tool keeps there while it runs third-party code:
 
 - `attive/<id>.json`, one per run in progress, removed when the run ends. `<id>` is `<yyyymmdd-hhmmss>-<name>-<pid>` and must match the `id` field. Fields: `stato` (`avvio`, `in_corso`, `chiusura`), `pid` (the run's process: a file whose process is gone is ignored), `agente`, `bot`, `terminale` (the Orca terminal handle, which ties the run to an agent in the Office), `worktree`, `workspace`, `scheda`, `cartella`, `comando`, `nome`, `inizio` (ISO time), `rete` (`si` or `no`), `dominio`, `tempo_max`, `cpu_max`, `mem_max_mb`, `bloccati` (attempts blocked so far), `memoria_mb`, `processi`, `secondi`, `registro` (the path of the log, of which only the file name is used). Missing or `null` fields stay empty. `*.json.tmp` files are ignored.
-- `registri/<name>.log`, the log written when a run ends, read only when you open that run.
 
-A run that ends stays in the Office for a quarter of an hour, so its log can still be opened. The plugin never writes, deletes or launches anything there. The format comes from a small macOS sandbox script (Seatbelt) we use for audits; it is not a standard and may change.
+A run that ends stays in the Office for a quarter of an hour, so you can see its final status. The plugin never writes, deletes or launches anything there. The format comes from a small macOS sandbox script (Seatbelt) we use for audits; it is not a standard and may change.
 
 ### The optional state file
 
@@ -175,7 +156,8 @@ orca plugin test . --json
 
 | File | What it does |
 |---|---|
-| `orca-plugin.json` | the manifest: editor, status bar item, events, settings, capabilities |
+| `orca-plugin.json` | the manifest: status bar command, events, settings, capabilities |
+| `src/board.ts`, `panel/board.js` | the loopback snapshot service and browser client |
 | `src/worker.ts` | the worker: reading rounds that never overlap, the status bar, notifications, the click |
 | `src/fonti.ts` | the sources outside the plugin API: the CLI's fixed command list, the bot folders, the optional state file, the audit sandbox |
 | `src/norma.ts` | pure functions: from raw data to the picture the panel draws |

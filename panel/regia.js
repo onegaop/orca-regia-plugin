@@ -1,9 +1,7 @@
-// La colla del pannello: chiede il quadro al worker, lo ridisegna quando cambia e inoltra i clic.
-// Tutto l'HTML viene da viste.js. Il pannello non chiama mai la rete né la CLI: parla solo col worker.
 import * as V from './viste.js'
 import { T } from './testi.js'
 
-const api = globalThis.orca
+import { avatar, disattivaAzioni, snapshot } from "./board.js"
 const $ = (id) => document.getElementById(id)
 const VISTE = { panoramica: V.panoramica, coda: V.coda, flussi: V.flussi, ufficio: V.ufficio, incroci: V.incroci }
 
@@ -23,11 +21,7 @@ let vista = 'panoramica'
 // `chiuse`, le corsie richiuse, che restano nello storage del plugin (storage:own) tra una volta e l'altra.
 // Dell'Office: `lista` (l'elenco di schede al posto della mappa) e `scelto` (l'avatar con la scheda aperta).
 // Della sandbox: `prova`, l'id della prova di cui è aperta la scheda (da qualsiasi vista).
-// Della coda anche `esiti`: le scelte premute in questo pannello (copiate, in invio, non riuscite, cambiate), per
-// V.chiaveScelta; quelle già inviate le sa il worker (`quadro.scelte`). Spariscono quando la domanda cambia
-// o la voce esce dalla coda.
-const scelte = { lista: false, scelto: '', tipo: '', tutti: false, stato: '', fornitore: '', aperte: [], filtro: '', progetto: undefined, chiuse: [], prova: '', esiti: {} }
-const CHIAVE_CHIUSE = 'coda.corsieChiuse'
+const scelte = { lista: false, scelto: '', tipo: '', tutti: false, stato: '', fornitore: '', aperte: [], filtro: '', progetto: undefined, chiuse: [], prova: '' }
 // L'elenco aperto sotto il tabellone: `fisso` l'ha aperto un clic (o un tocco), `sopra` il passaggio del mouse.
 const tab = { fisso: '', sopra: '' }
 const chiudiTab = () => { tab.fisso = ''; tab.sopra = '' }
@@ -40,7 +34,7 @@ let timerMosse = 0
 const ultimo = { vista: '', fonti: '', schede: '', piede: '', tabellone: '', prova: '' }
 // I numeri del tabellone all'ultimo disegno: quando uno cambia, per un attimo si accende.
 const contiPrima = new Map()
-let timerAvviso = 0
+let caricamento
 
 function metti(el, html, chiave) {
   // Ridisegna solo se cambia: uno scorrimento o un fuoco non saltano a ogni giro.
@@ -51,6 +45,7 @@ function metti(el, html, chiave) {
   const scorsi = [...el.querySelectorAll('[data-scorre]')].map((r) => [r.dataset.scorre, r.scrollTop])
   const fuoco = el.contains(document.activeElement) ? document.activeElement.dataset.k : ''
   el.innerHTML = html
+  disattivaAzioni(el)
   for (const [nome, alto] of scorsi) for (const r of el.querySelectorAll('[data-scorre]')) if (r.dataset.scorre === nome) r.scrollTop = alto
   if (fuoco) [...el.querySelectorAll('[data-k]')].find((x) => x.dataset.k === fuoco && x.getClientRects().length)?.focus({ preventScroll: true })
   if (chiave === 'vista') nascondiFumetto()
@@ -93,7 +88,7 @@ async function chiedi(id, impronta) {
   if (chieste.get(id) === impronta) return
   chieste.set(id, impronta)
   try {
-    const r = await api.plugin.request('regia.foto', { bot: id })
+    const r = await avatar(id)
     if (!r || typeof r.url !== 'string' || !IMMAGINE.test(r.url)) return
     sue.set(id, { impronta: String(r.impronta), url: r.url })
     vesti(document)
@@ -135,36 +130,10 @@ function disegna() {
   // La scheda della prova scelta sta sotto ogni vista: dal vivo finché gira, col registro quando è finita.
   const prova = scelte.prova ? (quadro.sandbox?.prove ?? []).find((p) => p.id === scelte.prova) : null
   if (prova) copiaProva = prova
-  if ($('prova')) metti($('prova'), scelte.prova ? V.schedaProva(quadro, ora, { prova: scelte.prova, registro: registri.get(scelte.prova), copia: copiaProva }) : '', 'prova')
-  if (scelte.prova && (!prova || prova.stato === 'finita')) void chiediRegistro(scelte.prova)
+  if ($('prova')) metti($('prova'), scelte.prova ? V.schedaProva(quadro, ora, { prova: scelte.prova, registro: { stato: "manca" }, copia: copiaProva }) : '', 'prova')
 }
 
-// ---------- la sandbox: il registro di una prova, e il lampo a ogni tentativo bloccato ----------
-// Il registro la sandbox lo scrive solo a prova finita: lo si chiede al worker allora, per id della prova.
-// Se non c'è ancora si riprova qualche volta (la prova può essere finita un attimo prima del file).
-const registri = new Map()
-const tentativi = new Map()
-const chiestoIl = new Map()
 let copiaProva = null
-async function chiediRegistro(id) {
-  const fatti = tentativi.get(id) ?? 0
-  if (registri.get(id)?.stato === 'pronto' || registri.get(id)?.attesa || fatti >= 4 || Date.now() - (chiestoIl.get(id) ?? 0) < 1500) return
-  chiestoIl.set(id, Date.now())
-  tentativi.set(id, fatti + 1)
-  registri.set(id, { ...registri.get(id), attesa: true })
-  let r
-  try {
-    r = await api.plugin.request('regia.registro', { prova: id })
-  } catch {
-    r = null
-  }
-  registri.set(id, r && r.stato === 'pronto' && typeof r.testo === 'string' ? { stato: 'pronto', nome: String(r.nome ?? ''), testo: r.testo } : fatti + 1 >= 4 || r?.stato === 'sconosciuta' ? { stato: 'manca' } : {})
-  if (r?.stato === 'sconosciuta') tentativi.set(id, 4)
-  if (scelte.prova !== id) return
-  disegna()
-  // La scheda cresce col registro: resta in vista.
-  if (registri.get(id).stato === 'pronto') $('scheda-prova')?.scrollIntoView({ block: 'nearest', behavior: fermo ? 'auto' : 'smooth' })
-}
 /** Quanti tentativi bloccati aveva ogni prova all'ultimo quadro. */
 const bloccatiPrima = new Map()
 const DURA_LAMPO = 950
@@ -196,14 +165,6 @@ const nellaSandbox = (q) => {
   if (!q?.sandbox) return new Set()
   const s = V.inSandbox(q)
   return new Set([...s.perAgente.keys(), ...s.deiBot.map((x) => 'bot:' + x.bot.id), ...s.sciolte.map((p) => 'prova:' + p.id)])
-}
-
-function avviso(testo) {
-  const el = $('avviso')
-  el.textContent = testo
-  el.hidden = !testo
-  clearTimeout(timerAvviso)
-  if (testo) timerAvviso = setTimeout(() => avviso(''), 6000)
 }
 
 /** Chi sono i figli dei bot in un quadro, per chiave. */
@@ -247,23 +208,29 @@ function posa() {
   if (mosse.nati.size || mosse.spenti.size || mosse.usciti.length || mosse.entrati.size || mosse.partiti.length || mosse.passati.size) timerMosse = setTimeout(posa, 300)
 }
 
-async function carica(nome = 'regia.quadro') {
-  try {
-    const prima = quadro
-    quadro = await api.plugin.request(nome)
-    animazioni(quadro)
-    muovi(prima, quadro)
-    scelte.esiti = esitiVivi(scelte.esiti, quadro)
-    disegna()
-    lampeggia(quadro)
-  } catch (errore) {
-    // Resta scritto nei log del plugin (`orca plugin logs`): un errore qui non deve passare in silenzio.
-    console.error('[panel]', errore)
-    if (!quadro) $('vista').innerHTML = `<p class="niente">${T.pannello.workerDown(V.e(errore?.code || errore?.message || T.pannello.errorWord))}</p>`
-    else avviso(T.pannello.workerDownStale)
+function carica() {
+  if (!caricamento) {
+    caricamento = (async () => {
+      try {
+        const nuovo = await snapshot()
+        $("avviso").hidden = true
+        if (!nuovo) return
+        const prima = quadro
+        quadro = nuovo
+        animazioni(quadro)
+        muovi(prima, quadro)
+        disegna()
+        lampeggia(quadro)
+      } catch {
+        const avviso = $("avviso")
+        avviso.textContent = "Regia is disconnected. Click Regia in Orca to reopen the dashboard."
+        avviso.hidden = false
+        if (!quadro) $("vista").textContent = "No dashboard data available."
+      }
+    })().finally(() => { caricamento = undefined })
   }
+  return caricamento
 }
-
 
 // ---------- andare a una scheda: si scorre fin lì e la si evidenzia un attimo ----------
 const spegni = new WeakMap()
@@ -305,98 +272,6 @@ function vai(dove) {
   return true
 }
 
-async function apriInOrca(d) {
-  let esito
-  try {
-    esito = await api.plugin.request('regia.apri', JSON.parse(d.apri))
-  } catch {
-    esito = { aperto: false }
-  }
-  if (esito.aperto) return
-  // Orca non lo trova: se l'elemento ha un ripiego (la scheda del bot qui nel pannello) si va lì.
-  if (d.ripiego && vai(d.ripiego)) avviso(T.pannello.openChatFallback)
-  else avviso(esito.motivo || T.pannello.cannotOpen)
-}
-
-/**
- * Gli esiti di questo pannello che valgono ancora: la voce aspetta ancora una risposta, la sua domanda è la
- * stessa (stesso evento), e il worker non la sa già inviata (allora vale la sua, in `q.scelte`). Uno «in
- * invio» resta finché la richiesta non torna.
- */
-function esitiVivi(esiti, q) {
-  const vive = (q?.coda?.voci ?? []).filter((v) => v.stato === 'needs_you' && v.domanda?.evento).map((v) => `${v.uid}:${v.domanda.evento}:`)
-  return Object.fromEntries(Object.entries(esiti).filter(([k, es]) => vive.some((t) => k.startsWith(t)) && (es.stato === 'invio' || !q?.scelte?.[k])))
-}
-
-/** Quanto aspetta il pannello il worker: rilegge l'item e manda il messaggio, due comandi della CLI. */
-const ATTESA_SCELTA_MS = 45_000
-
-/**
- * Niente parte: si segna la scelta, si prova a copiare la risposta pronta (V.testoRisposta) e si apre la
- * chat del bot che ha l'item, dove la si incolla o la si scrive.
- */
-async function copiaEApri(d, voce, q, o, chiave) {
-  // Prima si segna la scelta, così si vede subito; la copia può non riuscire, o non rispondere mai (un
-  // pannello senza gli appunti): le si dà al massimo un attimo.
-  scelte.esiti = { ...scelte.esiti, [chiave]: { o, stato: 'aperta', copiata: false } }
-  disegna()
-  let copiata = false
-  try {
-    await Promise.race([navigator.clipboard.writeText(V.testoRisposta(voce, q, o)), new Promise((_, no) => setTimeout(() => no(new Error('clipboard timeout')), 800))])
-    copiata = true
-  } catch {
-    // Il pannello può non avere gli appunti: la scelta resta scritta sotto la domanda.
-  }
-  if (copiata) {
-    scelte.esiti = { ...scelte.esiti, [chiave]: { o, stato: 'aperta', copiata } }
-    disegna()
-  }
-  if (d.apri) await apriInOrca(d)
-  else if (d.vai) vai(d.vai)
-}
-
-/**
- * Un'opzione di una domanda della coda. Con un bot nel menu «Send choices to» la scelta va a lui: il pannello
- * manda al worker solo la voce, l'evento della domanda e due numeri, e il worker rilegge l'item da Orca e
- * manda il messaggio. Mentre parte, e dopo, i tasti di quella domanda sono spenti; se non parte si dice
- * perché e si può riprovare. Senza un bot non parte niente: copia e apre la chat.
- */
-async function scegli(d) {
-  const voce = (quadro?.coda?.voci ?? []).find((v) => v.uid === d.scelta)
-  const q = Number(d.q), o = Number(d.o)
-  const quesito = voce && voce.domanda?.evento === d.evento ? voce.domanda.domande?.[q] : undefined
-  if (!quesito || !quesito.opzioni?.[o]) {
-    // La domanda è cambiata tra il disegno e il clic: si ridisegna e non parte niente.
-    avviso(T.pannello.questionChanged)
-    disegna()
-    return
-  }
-  const chiave = V.chiaveScelta(voce.uid, voce.domanda.evento, q, quesito.multi ? o : undefined)
-  if (!V.botScelte(quadro)) return copiaEApri(d, voce, q, o, chiave)
-  const prima = V.esitiDi(quadro, scelte.esiti)[chiave]
-  // Un secondo clic (o un doppio clic) mentre parte, o dopo che è partita, non fa niente.
-  if (prima && (prima.stato === 'invio' || prima.stato === 'inviata')) return
-  scelte.esiti = { ...scelte.esiti, [chiave]: { o, stato: 'invio' } }
-  disegna()
-  let esito
-  try {
-    esito = await api.plugin.request('regia.scelta', { item: voce.uid, evento: voce.domanda.evento, q, o }, { timeoutMs: ATTESA_SCELTA_MS })
-  } catch (errore) {
-    esito = { stato: 'errore', motivo: errore?.code === 'timeout' ? T.pannello.workerSlow : T.pannello.workerNoAnswer(errore?.code || errore?.message || T.pannello.errorWord) }
-  }
-  // L'impostazione è stata svuotata intanto: niente è partito, si fa come senza.
-  if (esito?.stato === 'spento') {
-    const { [chiave]: _, ...resto } = scelte.esiti
-    scelte.esiti = resto
-    return copiaEApri(d, voce, q, o, chiave)
-  }
-  const stato = ['inviata', 'cambiata', 'errore'].includes(esito?.stato) ? esito.stato : 'errore'
-  scelte.esiti = { ...scelte.esiti, [chiave]: { o: stato === 'inviata' && Number.isInteger(esito.o) ? esito.o : o, stato, quando: esito?.quando, motivo: typeof esito?.motivo === 'string' ? esito.motivo : undefined } }
-  disegna()
-  // Una domanda cambiata: si rilegge subito la coda, così la carta mostra quella nuova.
-  if (stato === 'cambiata') void carica('regia.aggiorna')
-}
-
 document.addEventListener('click', async (evento) => {
   // Il lucchetto, la stanza Sandbox, «N in sandbox» e «N blocked» aprono la scheda di quella prova; un altro
   // clic sullo stesso, o la ✕, la chiude. Viene prima di tutto: un lucchetto può stare dentro un altro tasto.
@@ -408,14 +283,12 @@ document.addEventListener('click', async (evento) => {
     scelte.prova = scelte.prova === id ? '' : id
     if (scelte.prova) {
       scelte.scelto = ''
-      tentativi.delete(scelte.prova)
-      chiestoIl.delete(scelte.prova)
     }
     disegna()
     if (scelte.prova) $('scheda-prova')?.scrollIntoView({ block: 'nearest', behavior: fermo ? 'auto' : 'smooth' })
     return
   }
-  const el = evento.target instanceof Element ? evento.target.closest('button, [data-apri], [data-vai], [data-vista], [data-scegli]') : null
+  const el = evento.target instanceof Element ? evento.target.closest('button, [data-vai], [data-vista], [data-scegli]') : null
   // Un clic fuori dal tabellone richiude il suo elenco; uno dentro (una riga, «show in Office») pure, dopo aver fatto il suo.
   const fuori = !(evento.target instanceof Element && evento.target.closest('#tabellone'))
   if ((tab.fisso || tab.sopra) && (fuori || (el && !('tab' in el.dataset)))) {
@@ -425,16 +298,14 @@ document.addEventListener('click', async (evento) => {
   if (!el) return
   const d = el.dataset
   nascondiFumetto()
-  if ('scelta' in d) {
-    await scegli(d)
-  } else if ('tab' in d) {
+  if ('tab' in d) {
     // Un numero del tabellone: il clic (o il tocco) apre e fissa l'elenco dei suoi agenti, un altro lo chiude.
     tab.fisso = tab.fisso === d.tab ? '' : d.tab
     tab.sopra = ''
     disegna()
   } else if (el.id === 'aggiorna') {
     el.disabled = true
-    await carica('regia.aggiorna')
+    await carica()
     el.disabled = false
   } else if (d.vista) {
     vista = d.vista in VISTE ? d.vista : 'panoramica'
@@ -465,8 +336,7 @@ document.addEventListener('click', async (evento) => {
   } else if ('corsia' in d) {
     scelte.chiuse = scelte.chiuse.includes(d.corsia) ? scelte.chiuse.filter((p) => p !== d.corsia) : [...scelte.chiuse, d.corsia]
     disegna()
-    // Le corsie richiuse si ricordano. Se lo storage non risponde, valgono fino alla chiusura del pannello.
-    void api.storage?.set(CHIAVE_CHIUSE, scelte.chiuse).catch(() => {})
+
   } else if (d.voce) {
     scelte.aperte = scelte.aperte.includes(d.voce) ? scelte.aperte.filter((u) => u !== d.voce) : [...scelte.aperte, d.voce]
     disegna()
@@ -479,9 +349,6 @@ document.addEventListener('click', async (evento) => {
   } else if ('filtroStato' in d) {
     scelte.stato = d.filtroStato
     disegna()
-  } else if (d.apri) {
-    disegna()
-    await apriInOrca(d)
   }
 })
 
@@ -502,23 +369,6 @@ $('tabellone').addEventListener('mouseleave', () => {
 // Il filtro per progetto è un menu: una corsia sola, oppure tutte.
 // Il menu «Send choices to» della Queue: il bot che riceve le scelte, salvato dal worker nello storage del
 // plugin. Cambiarlo non manda niente; se il worker lo rifiuta, il menu torna com'era e lo si dice.
-document.addEventListener('change', async (evento) => {
-  const el = evento.target instanceof HTMLSelectElement && 'botScelte' in evento.target.dataset ? evento.target : null
-  if (!el || !quadro) return
-  el.disabled = true
-  let r
-  try {
-    r = await api.plugin.request('regia.botScelte', { bot: el.value })
-  } catch (errore) {
-    r = { errore: errore?.code || errore?.message || T.pannello.errorWord }
-  }
-  if (r && 'invioScelte' in r) quadro = { ...quadro, invioScelte: r.invioScelte }
-  else avviso(T.coda.menuFailed(r?.errore || T.pannello.errorWord))
-  // Il menu si ridisegna sempre: col bot nuovo, o con quello di prima se non è cambiato.
-  ultimo.vista = ''
-  disegna()
-})
-
 document.addEventListener('change', (evento) => {
   const el = evento.target instanceof HTMLSelectElement && 'filtroProgetto' in evento.target.dataset ? evento.target : null
   if (!el) return
@@ -589,7 +439,9 @@ document.addEventListener('focusin', (evento) => {
 document.addEventListener('focusout', nascondiFumetto)
 addEventListener('scroll', nascondiFumetto, { passive: true })
 
-api.plugin.on('regia.cambiato', () => void carica())
+const leggiSeVisibile = () => { if (!document.hidden) void carica() }
+document.addEventListener("visibilitychange", leggiSeVisibile)
+setInterval(leggiSeVisibile, 2000)
 // «da 4 min», «tra 15 h»: si aggiornano da soli, senza nuove letture.
 setInterval(disegna, 30_000)
 
@@ -623,13 +475,4 @@ let tic = 0
   }, 140)
 }
 
-// Le corsie richiuse l'ultima volta.
-try {
-  const salvate = await api.storage?.get(CHIAVE_CHIUSE)
-  if (Array.isArray(salvate)) scelte.chiuse = salvate.filter((p) => typeof p === 'string').slice(0, 60)
-} catch {
-  // Lo storage non risponde: le corsie partono tutte aperte.
-}
-
-// Il pannello si apre sempre sulla Panoramica: il diagramma dei flussi è la prima cosa che si vede.
 await carica()

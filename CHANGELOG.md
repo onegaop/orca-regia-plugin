@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.8.8 (onegaop fork)
+
+- Click **Regia** in the Orca status bar to open the dashboard in your default browser. The standalone board replaces the editor entry and uses the full browser window.
+- The board reads authenticated in-memory snapshots from a listener on `127.0.0.1`. Only a click starts it, and it shuts down after five minutes of inactivity or when the worker stops.
+
 ## 0.8.7 (onegaop fork)
 
 - Log bot roster query failures and recovery, distinguishing timeouts, Orca errors, process errors, and malformed responses.

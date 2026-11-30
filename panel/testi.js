@@ -231,7 +231,7 @@ export const T = {
       agentStarted: 'agent started by a bot',
       subAgent: 'sub-agent'
     },
-    help: (nota) => `Click a bot for its chat, a worker for its terminal, the Office for its view. Hover for the numbers: ${nota}the filled number at its top left counts the agents it started that are active now (working, waiting or failed). The small nodes hanging under a bot are those agents: they pulse while working and fade when done. Dashes flow toward whoever receives the work; on a quiet wire the small square marks the receiver.`,
+    help: (nota, solaLettura) => `${solaLettura ? 'Click a bot to see its card, or the Office to switch views.' : 'Click a bot for its chat, a worker for its terminal, the Office for its view.'} Hover for the numbers: ${nota}the filled number at its top left counts the agents it started that are active now (working, waiting or failed). The small nodes hanging under a bot are those agents: they pulse while working and fade when done. Dashes flow toward whoever receives the work; on a quiet wire the small square marks the receiver.`,
     helpMsg: (lead) => `«N msg» at a bot's top right counts today's messages with ${lead}; `
   },
 
@@ -289,6 +289,7 @@ export const T = {
     copied: ' Copied, ready to paste.',
     // The line under «Decide now»: what a click on an option does.
     readOnly: (chi) => `Nothing is sent from here: a choice copies your answer and opens ${chi}'s chat, where you answer.`,
+    boardReadOnly: 'Review the options here, then answer in Orca.',
     choicesGo: (bot) => `A choice goes to ${bot} as your answer, to record on the item. Nothing is sent without your click.`,
     choicesBotMissing: (nome) => `“${nome}”, chosen in Send choices to, is no longer one of Orca's bots, so nothing is sent: a choice copies your answer and opens the chat.`,
     // The menu under «Decide now» that picks the bot a click sends choices to. Picking one sends nothing.
@@ -416,6 +417,7 @@ export const T = {
     list: 'list',
     legend: { working: 'at a desk, typing: working', waiting: '? waiting on you', error: '! error', couch: 'on the couch: idle or done', messages: 'messages' },
     clickAvatar: 'Click an avatar to see what it is doing and open its chat or terminal.',
+    boardAvatar: 'Click an avatar to see its details.',
     mapHelp: 'One room per project. Who is working sits at a desk and types; who is waiting on you has a question mark; the others rest on the couch at the bottom of the room. New workers walk in and leave when they are gone. A light travels between a bot and the agents it is talking to.',
     avatarAria: (nome, tipo, stato, stanza) => `${nome}, ${tipo}, ${stato}, in ${stanza}`,
     msgActive: (x) => `${x} today, active in the last 15 minutes`,

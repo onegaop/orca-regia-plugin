@@ -3,6 +3,7 @@
 // optional state file, the settings, and what the worker reads and launches.
 import { afterEach, assert, mockHost, mountWorker, test } from 'orca/testing'
 import { BOTS, HOME, demoCli, demoHomes, demoSandbox, demoState } from '../demo/demo.mjs'
+import { creaBoard } from './board'
 import { COMANDI, dipendenzeVere, leggiCliAGiri, leggiMascotta, leggiSandbox, memoriaCli, ROUND_MS, type Dipendenze } from './fonti'
 import { componi, componiCoda, leggiTitolo, normaCli, normaMotore, normaSandbox, orchestratoreTra, ordinaProgetti, proveFinite, testoAvviso, voceBarra } from './norma'
 import { impostazioniDa, NEUTRE, NOME, type Opzioni } from './opzioni'
@@ -228,13 +229,13 @@ afterEach(async () => {
   await attivo?.deactivate()
   attivo = undefined
 })
-async function monta(f: Finte, settings: Record<string, unknown> = {}, storage: Record<string, any> = {}) {
+async function monta(f: Finte, settings: Record<string, unknown> = {}, storage: Record<string, any> = {}, apriBrowser?: (url: string) => Promise<void>) {
   const host = mockHost({
     results: { 'workspace.list': { workspaces: [], truncated: false }, 'terminal.focus': { focused: true }, 'workspace.open': { opened: true }, 'notifications.show': { delivered: true }, 'statusBar.update': { ok: true } },
     settings,
     storage
   })
-  const worker = await mountWorker({ default: (orca) => avvia(orca, f.dip), deactivate }, { host, events: ['agent.status.changed', 'workspace.changed', 'workspace.created', 'workspace.removed'], commands: [] })
+  const worker = await mountWorker({ default: (orca) => avvia(orca, f.dip, apriBrowser), deactivate }, { host, events: ['agent.status.changed', 'workspace.changed', 'workspace.created', 'workspace.removed'], commands: ['open-board'] })
   attivo = worker
   return { host, worker }
 }
@@ -745,18 +746,78 @@ const DODICI = { item: `${ATLAS}:demo-12`, evento: 'ev-12', q: 0, o: 1 }
 /** The «Send choices to» menu set to a bot, as the plugin's storage keeps it. */
 const scelto = (b: { id: string; name: string }) => ({ 'scelte.bot': { id: b.id, nome: b.name } })
 
-test('the dashboard tab is the only plugin surface and adds no capabilities', async () => {
-  // The bot that receives choices is picked in the panel and kept in the plugin's storage, not in a setting:
-  // a new setting would count as more access, and Orca would ask everyone to approve the update again.
+test('the status bar opens the standalone board without sidebar, editor or additional capabilities', async () => {
   const { readFileSync } = await import('node:fs')
   const m = JSON.parse(readFileSync(new URL('../orca-plugin.json', import.meta.url), 'utf8'))
   assert.equal(m.execution, 'trusted-worker')
   assert.deepEqual(m.capabilities.map((c: { kind: string }) => c.kind).sort(), ['agent:read', 'notifications:show', 'settings:own', 'storage:own', 'workspace:read', 'workspace:write'])
   assert.deepEqual(m.contributes.settings.map((x: { key: string }) => x.key), ['queueBot', 'titleFormat', 'laneOrder', 'animations', 'notifications', 'refreshSeconds', 'expectedBots', 'stateFile', 'orcaCli'])
-  assert.deepEqual(Object.keys(m.contributes).sort(), ['customEditors', 'events', 'newFiles', 'settings', 'statusBarItems'])
-  assert.equal(m.contributes.customEditors[0].entry, 'panel/index.html')
-  assert.equal(m.contributes.statusBarItems[0].command, undefined)
-  assert.deepEqual(m.contributes.customEditors[0].extensions, [m.contributes.newFiles[0].extension])
+  assert.deepEqual(Object.keys(m.contributes).sort(), ['commands', 'events', 'settings', 'statusBarItems'])
+  assert.equal(m.contributes.statusBarItems[0].command, 'open-board')
+  assert.equal(m.contributes.commands[0].id, 'open-board')
+})
+
+test('the status command starts one local board, serves snapshots from memory, and shuts down with the worker', async () => {
+  const urls: URL[] = []
+  const f = finte()
+  const { worker } = await monta(f, {}, {}, async (url) => { urls.push(new URL(url)) })
+  const quadro = await worker.request('regia.aggiorna')
+  assert.equal(urls.length, 0)
+  assert.match(String(await worker.command('open-board')), /opened/)
+  await worker.command('open-board')
+  assert.equal(urls.length, 2)
+  const [url, again] = urls
+  assert.equal(url.href, again.href)
+  assert.equal(url.hostname, '127.0.0.1')
+  assert.match(url.hash, /^#[A-Za-z0-9_-]{43}$/)
+  const shell = await fetch(url.origin)
+  assert.equal(shell.status, 200)
+  assert.match(shell.headers.get('Content-Security-Policy') ?? '', /frame-ancestors 'none'/)
+  assert.match(await shell.text(), /src="\.\/regia\.js"/)
+  assert.equal((await fetch(url.origin + '/board.js')).status, 200)
+  const endpoint = url.origin + '/snapshot'
+  const headers = { Authorization: 'Bearer ' + url.hash.slice(1) }
+  assert.equal((await fetch(endpoint)).status, 401)
+  assert.equal((await fetch(endpoint + '?token=' + url.hash.slice(1))).status, 404)
+  assert.equal((await fetch(endpoint, { method: 'POST', headers })).status, 405)
+  assert.equal((await fetch(endpoint, { headers: { ...headers, Origin: 'https://other.invalid' } })).status, 403)
+  assert.equal((await fetch(url.origin + '/%2e%2e/orca-plugin.json', { headers })).status, 404)
+  const prima = await fetch(endpoint, { headers })
+  assert.equal(prima.headers.get('Cache-Control'), 'no-store')
+  const letta = await prima.json()
+  assert.deepEqual(letta.bot, quadro.bot)
+  assert.equal(letta.solaLettura, true)
+  assert.equal(letta.invioScelte, undefined)
+  const { coda } = await import(new URL('../panel/viste.js', import.meta.url).href)
+  const queue = coda(letta, NOW)
+  assert.match(queue, /Review the options here/)
+  assert.ok(!/copies your answer|data-bot-scelte|data-scelta=/.test(queue))
+  const etag = prima.headers.get('ETag')!
+  assert.equal((await fetch(endpoint, { headers: { ...headers, 'If-None-Match': etag } })).status, 304)
+  assert.equal((await fetch(url.origin + '/regia.scelta', { headers })).status, 404)
+  const lanci = f.lanci.length
+  assert.equal((await fetch(url.origin + '/avatar/unknown', { headers })).status, 200)
+  assert.equal(f.lanci.length, lanci)
+  await worker.deactivate()
+  attivo = undefined
+  await assert.rejects(() => fetch(endpoint, { headers }))
+})
+
+test('the idle board stops listening and a later click creates a fresh session', async () => {
+  let url: URL | undefined
+  const board = creaBoard({ snapshot: () => null, avatar: () => null }, async (address) => { url = new URL(address) }, 40)
+  try {
+    await board.apri()
+    const old = url!
+    await new Promise((resolve) => setTimeout(resolve, 90))
+    await assert.rejects(() => fetch(old.origin + '/snapshot'))
+    await board.apri()
+    assert.notEqual(url!.hash, old.hash)
+    const response = await fetch(url!.origin + '/snapshot', { headers: { Authorization: 'Bearer ' + old.hash.slice(1) } })
+    assert.equal(response.status, 401)
+  } finally {
+    board.chiudi()
+  }
 })
 
 test('choices, no bot picked: a click sends nothing; the panel copies the answer and opens the chat', async () => {
