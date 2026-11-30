@@ -348,7 +348,7 @@ test("bot list failures retain the cache and log a safe reason until recovery", 
   assert.doesNotMatch(log.join('\n'), /private/)
 })
 
-test("the production CLI launcher preserves Orca's error code on a nonzero bot-list exit", async () => {
+test('the production CLI launcher preserves diagnostics on nonzero bot-list and board exits', async () => {
   const { lancia } = dipendenzeVere()
   // Node runs a local fixture with Orca's argv and JSON envelope; it never contacts Orca.
   const { mkdtemp, rm, writeFile } = await import('node:fs/promises')
@@ -360,6 +360,9 @@ test("the production CLI launcher preserves Orca's error code on a nonzero bot-l
     const fixture = join(directory, 'orca')
     await writeFile(fixture, '#!/bin/sh\nprintf "%s\\n" \'{"ok":false,"error":{"code":"runtime_unavailable"}}\'\nexit 1\n', { mode: 0o700 })
     await assert.rejects(() => lancia(fixture, ['bot', 'list', '--json']), { motivo: 'orca_error', codice: 'runtime_unavailable' })
+    assert.deepEqual(JSON.parse(await lancia(fixture, ['eval', '--json'])), {
+      ok: false, error: { code: 'runtime_unavailable' }
+    })
   } finally {
     await rm(directory, { recursive: true, force: true })
   }
@@ -772,6 +775,7 @@ function browserCli() {
   let fail: string | undefined
   let badOrigin = false
   let malformedList = false
+  const evalFailures: ((tab: Tab) => { code: string; data?: unknown } | Error)[] = []
   const lancia: Dipendenze['lancia'] = async (executable, args) => {
     const command = args[0] === 'tab' ? args.slice(0, 2).join(' ') : args[0]
     calls.push({ executable, command, args })
@@ -805,14 +809,18 @@ function browserCli() {
       return ok({ url: page.url, title: 'Regia' })
     }
     assert.equal(command, 'eval')
-    assert.equal(value('--expression'), `import(location.origin + '/board.js').then(({ boardChallenge }) => boardChallenge())`)
+    assert.ok(value('--expression').includes(JSON.stringify(page.url)))
+    const failure = evalFailures.shift()?.(page)
+    if (failure instanceof Error) throw failure
+    if (failure) return JSON.stringify({ id: 'test-request', ok: false, error: { ...failure, message: '/private/args #very-sensitive' } })
     return ok({ origin: badOrigin ? 'https://wrong.invalid/' : page.url, result: digestOf(page.secret) })
   }
   return {
     tabs, calls, lancia,
     fail: (command?: string) => { fail = command },
     wrongOrigin: () => { badOrigin = true },
-    badList: (bad: boolean) => { malformedList = bad }
+    badList: (bad: boolean) => { malformedList = bad },
+    failNextEval: (...failures: typeof evalFailures) => evalFailures.push(...failures)
   }
 }
 
@@ -990,6 +998,77 @@ test('the status command reports safe failures, and a partial create is reused a
   const logs = JSON.stringify(worker.logs)
   for (const step of ['workspace', 'list', 'create', 'authorize', 'switch']) assert.match(logs, new RegExp(`\\(${step}\\)`))
   assert.equal(/very-sensitive|private\/args|127\.0\.0\.1|configured\/orca/.test(logs), false)
+})
+
+test('Regia waits for the current document and retries a pre-commit URL guard once on the same page', async () => {
+  const browser = browserCli()
+  const { worker } = await montaBoard(browser)
+  browser.failNextEval((tab) => ({
+    code: 'browser_expected_url_mismatch',
+    data: { actualUrl: '', expectedUrl: tab.url, browserPageId: tab.browserPageId, mayHaveStarted: false }
+  }))
+  await worker.command('open-board')
+  const [first, second] = browser.calls.filter(({ command }) => command === 'eval')
+  assert.deepEqual(first.args, second.args)
+  assert.deepEqual(browser.calls.map(({ command }) => command), ['tab list', 'tab create', 'eval', 'eval'])
+  const [tab] = browser.tabs.get(WORKSPACE)!
+  assert.equal((await fetch(new URL('/snapshot', tab.url), { headers: bearer(tab.secret) })).status, 200)
+
+  const expr = second.args[second.args.indexOf('--expression') + 1]
+  const evaluate = new Function('document', 'location', 'loadModule',
+    'return ' + expr.replace("import(location.origin + '/board.js')", 'loadModule()'))
+  let ready!: () => void
+  let imports = 0
+  const document = { readyState: 'loading', addEventListener: (_event: string, listener: () => void) => { ready = listener } }
+  const location = { href: tab.url }
+  const loadModule = () => { imports++; return { boardChallenge: () => digestOf(tab.secret) } }
+  const valid = evaluate(document, location, loadModule)
+  assert.equal(imports, 0)
+  ready()
+  assert.equal(await valid, digestOf(tab.secret))
+  const changed = evaluate(document, location, loadModule)
+  location.href = 'https://wrong.invalid/'
+  ready()
+  assert.equal(await changed, null)
+  assert.equal(imports, 1)
+})
+
+test('Regia retries a remount only while the same tab exists and reports a permanent guard failure directly', async () => {
+  const browser = browserCli()
+  const { worker } = await montaBoard(browser)
+  const notFound = () => ({ code: 'browser_tab_not_found' })
+  browser.failNextEval(notFound)
+  await worker.command('open-board')
+  assert.deepEqual(browser.calls.map(({ command }) => command), ['tab list', 'tab create', 'eval', 'tab list', 'eval'])
+
+  browser.failNextEval((tab) => ({
+    code: 'browser_expected_url_mismatch',
+    data: { actualUrl: 'https://wrong.invalid/', expectedUrl: tab.url, browserPageId: tab.browserPageId, mayHaveStarted: false }
+  }))
+  await assert.rejects(() => worker.command('open-board'))
+  assert.deepEqual(browser.calls.slice(5).map(({ command }) => command), ['tab list', 'tab switch', 'eval'])
+
+  browser.failNextEval(() => { browser.tabs.set(WORKSPACE, []); return notFound() })
+  await assert.rejects(() => worker.command('open-board'))
+  assert.deepEqual(browser.calls.slice(8).map(({ command }) => command), ['tab list', 'tab switch', 'eval', 'tab list'])
+  const logs = JSON.stringify(worker.logs)
+  assert.match(logs, /reason=browser_expected_url_mismatch attempts=1/)
+  assert.match(logs, /reason=browser_tab_not_found attempts=1/)
+  assert.equal(/wrong\.invalid|very-sensitive|127\.0\.0\.1/.test(logs), false)
+})
+
+test('Regia reports an exhausted authorization after two timed out attempts', async () => {
+  const browser = browserCli()
+  const { worker } = await montaBoard(browser)
+  const timeout = () => Object.assign(new Error('/private/args #very-sensitive'), { killed: true, signal: 'SIGKILL' })
+  browser.failNextEval(timeout, timeout, timeout)
+  await assert.rejects(() => worker.command('open-board'))
+  assert.deepEqual(browser.calls.map(({ command }) => command), ['tab list', 'tab create', 'eval', 'eval'])
+  const [tab] = browser.tabs.get(WORKSPACE)!
+  assert.equal((await fetch(new URL('/snapshot', tab.url), { headers: bearer(tab.secret) })).status, 401)
+  const logs = JSON.stringify(worker.logs)
+  assert.match(logs, /reason=process_timeout attempts=2 elapsedMs=\d+/)
+  assert.equal(/private\/args|very-sensitive/.test(logs), false)
 })
 
 test('choices, no bot picked: a click sends nothing; the panel copies the answer and opens the chat', async () => {

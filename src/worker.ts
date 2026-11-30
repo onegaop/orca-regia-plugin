@@ -517,7 +517,9 @@ export function avvia(orca: OrcaWorkerApi, dip: Dipendenze = dipendenzeVere()): 
       await board.apri(context.workspaceId, eseguibile)
       return 'Regia opened in this Orca workspace.'
     } catch (error) {
-      orca.log('Regia board could not open in Orca (' + (error instanceof BoardOpenError ? error.step : 'workspace') + ').')
+      const failure = error instanceof BoardOpenError ? error : new BoardOpenError('workspace')
+      const timing = failure.timing ? ` attempts=${failure.timing.attempts} elapsedMs=${failure.timing.elapsedMs}` : ''
+      orca.log(`Regia board could not open in Orca (${failure.step}) reason=${failure.reason}${timing}.`)
       throw new Error('Cannot open the Regia board. See the plugin logs.')
     }
   })

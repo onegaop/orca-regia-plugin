@@ -1,13 +1,24 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
 import { createServer } from 'node:http'
+import { setTimeout as wait } from 'node:timers/promises'
 import type { Dipendenze } from './fonti'
 import type { Quadro } from './protocol'
 
 const HOST = '127.0.0.1'
 const IDLE_MS = 5 * 60_000
 const SHA256_HEX = /^[a-f0-9]{64}$/
-const CHALLENGE = `import(location.origin + '/board.js').then(({ boardChallenge }) => boardChallenge())`
+const OPEN_TIMEOUT_MS = 26_000 // Orca's worker command has a 30-second deadline.
+const AUTH_TIMEOUT_MS = 9_000 // Orca can wait eight seconds for a cold guest to register.
+const AUTH_RETRY_DELAY_MS = 250
+const CHALLENGE = (url: string) => `(async () => {
+  if (document.readyState === 'loading') {
+    await new Promise(resolve => document.addEventListener('DOMContentLoaded', resolve, { once: true }))
+  }
+  if (location.href !== ${JSON.stringify(url)}) return null
+  const { boardChallenge } = await import(location.origin + '/board.js')
+  return boardChallenge()
+})()`
 const assets = {
   '/': ['index.html', 'text/html; charset=utf-8'],
   '/regia.css': ['regia.css', 'text/css; charset=utf-8'],
@@ -135,13 +146,25 @@ async function serveBoard(fonti: Fonti, idleMs: number) {
 }
 
 type BoardOpenStep = 'workspace' | 'listen' | 'list' | 'create' | 'switch' | 'navigate' | 'authorize' | 'stopped'
+const orcaFailures = [
+  'browser_expected_url_mismatch', 'browser_expect_url_unsupported', 'browser_tab_changed',
+  'browser_tab_not_found', 'browser_tab_closed', 'browser_eval_error', 'browser_error',
+  'browser_timeout', 'browser_debugger_detached', 'incompatible_runtime', 'invalid_argument',
+  'runtime_timeout', 'runtime_unavailable', 'selector_not_found'
+] as const
+type BoardFailure = typeof orcaFailures[number] | 'cli_error' | 'invalid_reply' | 'process_error' |
+  'process_timeout' | 'page_not_committed' | 'unexpected_origin' | 'invalid_challenge' | 'deadline' | 'unavailable'
 
 export class BoardOpenError extends Error {
   readonly step: BoardOpenStep
+  readonly reason: BoardFailure
+  readonly timing?: { attempts: number; elapsedMs: number }
 
-  constructor(step: BoardOpenStep) {
+  constructor(step: BoardOpenStep, reason: BoardFailure = 'unavailable', timing?: BoardOpenError['timing']) {
     super('Regia board open failed at ' + step)
     this.step = step
+    this.reason = reason
+    this.timing = timing
   }
 }
 
@@ -170,23 +193,42 @@ export function creaBoard(fonti: Fonti, lancia: Dipendenze['lancia'], idleMs = I
   }
 
   async function apri(workspace: string, eseguibile: string) {
+    const started = performance.now()
+    const remaining = () => Math.floor(OPEN_TIMEOUT_MS - (performance.now() - started))
     // CLI `active` refers to the caller's cwd. Use the focused workspace ID supplied by Orca.
     const selettore = /^(identity|folder):/.test(workspace) ? workspace : 'id:' + workspace
     const scope = ['--worktree', selettore, '--environment', 'local', '--json']
-    async function cli(step: BoardOpenStep, args: string[], timeout = 5_000): Promise<Record<string, unknown>> {
+    async function cli(step: BoardOpenStep, args: string[], timeout = 5_000, target?: Tab): Promise<Record<string, unknown>> {
       if (fermo) throw new BoardOpenError('stopped')
+      const budget = Math.min(timeout, remaining())
+      if (budget <= 0) throw new BoardOpenError(step, 'deadline')
+      let stdout: string
       try {
-        const data = JSON.parse(await lancia(eseguibile, [...args, ...scope], timeout))
-        if (data?.ok === true && data.result && typeof data.result === 'object') return data.result
-      } catch {
-        // The child can echo its arguments, tab URLs or arbitrary output. Only expose the fixed step.
+        stdout = await lancia(eseguibile, [...args, ...scope], budget)
+      } catch (error) {
+        // Never surface child error text, which can include URLs and command output.
+        const child = error as { killed?: boolean; signal?: string } | null
+        throw new BoardOpenError(step, child?.killed && child.signal === 'SIGKILL' ? 'process_timeout' : 'process_error')
       }
-      throw new BoardOpenError(step)
+      let data
+      try { data = JSON.parse(stdout) } catch { throw new BoardOpenError(step, 'invalid_reply') }
+      if (data?.ok === true && data.result && typeof data.result === 'object') return data.result
+      if (data?.ok !== false) throw new BoardOpenError(step, 'invalid_reply')
+      const reason = orcaFailures.find((code) => code === data.error?.code) ?? 'cli_error'
+      const mismatch = data.error?.data
+      const waitingForUrl = reason === 'browser_expected_url_mismatch' && target !== undefined &&
+        mismatch?.browserPageId === target.browserPageId && mismatch.expectedUrl === target.url &&
+        mismatch.mayHaveStarted === false && ['', 'about:blank'].includes(mismatch.actualUrl)
+      throw new BoardOpenError(step, waitingForUrl ? 'page_not_committed' : reason)
     }
 
-    const listed = await cli('list', ['tab', 'list'])
-    const tabs = listed.tabs
-    if (!Array.isArray(tabs) || !tabs.every(isTab)) throw new BoardOpenError('list')
+    async function list(): Promise<Tab[]> {
+      const { tabs } = await cli('list', ['tab', 'list'])
+      if (!Array.isArray(tabs) || !tabs.every(isTab)) throw new BoardOpenError('list', 'invalid_reply')
+      return tabs
+    }
+
+    const tabs = await list()
     const board = await listener()
     if (fermo) throw new BoardOpenError('stopped')
     board.rinnova()
@@ -197,24 +239,47 @@ export function creaBoard(fonti: Fonti, lancia: Dipendenze['lancia'], idleMs = I
     if (current) {
       page = current.browserPageId
       const switched = await cli('switch', ['tab', 'switch', '--page', page, '--focus'])
-      if (switched.browserPageId !== page) throw new BoardOpenError('switch')
+      if (switched.browserPageId !== page) throw new BoardOpenError('switch', 'invalid_reply')
       if (current.url !== board.url) {
         await cli('navigate', ['goto', '--page', page, '--expect-url', current.url, '--url', board.url, '--no-effects'])
       }
     } else {
       board.revoca(workspace)
       const created = await cli('create', ['tab', 'create', '--url', board.url, '--focus'], 18_000)
-      if (typeof created.browserPageId !== 'string' || !created.browserPageId) throw new BoardOpenError('create')
+      if (typeof created.browserPageId !== 'string' || !created.browserPageId) throw new BoardOpenError('create', 'invalid_reply')
       page = created.browserPageId
     }
-    schede.set(workspace, { browserPageId: page, url: board.url })
+    const target = { browserPageId: page, url: board.url }
+    schede.set(workspace, target)
 
-    const challenge = await cli('authorize', ['eval', '--page', page, '--expect-url', board.url, '--expression', CHALLENGE])
-    if (fermo || !board.aperto()) throw new BoardOpenError('stopped')
-    if (challenge.origin !== board.url || typeof challenge.result !== 'string' || !SHA256_HEX.test(challenge.result)) {
-      throw new BoardOpenError('authorize')
+    const authStarted = performance.now()
+    const args = ['eval', '--page', page, '--expect-url', board.url, '--expression', CHALLENGE(board.url)]
+    for (const attempt of [1, 2]) {
+      try {
+        const challenge = await cli('authorize', args, AUTH_TIMEOUT_MS, target)
+        if (fermo || !board.aperto()) throw new BoardOpenError('stopped')
+        if (challenge.origin !== board.url) throw new BoardOpenError('authorize', 'unexpected_origin')
+        if (typeof challenge.result !== 'string' || !SHA256_HEX.test(challenge.result)) {
+          throw new BoardOpenError('authorize', 'invalid_challenge')
+        }
+        board.autorizza(workspace, challenge.result)
+        return
+      } catch (error) {
+        if (!(error instanceof BoardOpenError) || error.step !== 'authorize') throw error
+        const transient = [
+          'page_not_committed', 'browser_tab_changed', 'browser_tab_not_found',
+          'browser_timeout', 'runtime_timeout', 'process_timeout'
+        ].includes(error.reason)
+        if (attempt === 1 && transient && remaining() > AUTH_RETRY_DELAY_MS + 1_000) {
+          await wait(AUTH_RETRY_DELAY_MS)
+          // The guest may be remounting, or the user may have closed the tab. A close is final.
+          const stillListed = error.reason !== 'browser_tab_not_found' || (await list()).some((tab) =>
+            tab.browserPageId === page && tab.url === board.url)
+          if (stillListed && remaining() > 1_000) continue
+        }
+        throw new BoardOpenError('authorize', error.reason, { attempts: attempt, elapsedMs: Math.round(performance.now() - authStarted) })
+      }
     }
-    board.autorizza(workspace, challenge.result)
   }
 
   return {

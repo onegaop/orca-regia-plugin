@@ -121,6 +121,14 @@ export function dipendenzeVere(): Dipendenze {
       new Promise((ok, no) => {
         execFile(eseguibile, argomenti, { timeout, killSignal: "SIGKILL", maxBuffer: 16 * 1024 * 1024, windowsHide: true }, (errore, stdout) => {
           if (!errore) return ok(String(stdout))
+          // Board commands need the JSON failure envelope even when Orca exits nonzero.
+          if (['tab', 'goto', 'eval'].includes(argomenti[0]) && typeof errore.code === 'number') {
+            try {
+              if (JSON.parse(String(stdout))?.ok === false) return ok(String(stdout))
+            } catch {
+              // A failed child without a structured Orca reply is a process failure.
+            }
+          }
           // Orca can send an error envelope with a non-zero exit code. Keep only its machine code.
           if (argomenti[0] === 'bot' && argomenti[1] === 'list' && typeof errore.code === 'number') {
             try {
