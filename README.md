@@ -1,6 +1,6 @@
 # Regia
 
-A control room for your [Orca](https://github.com/stablyai/orca) bots, in a panel of the right sidebar. It answers four questions without opening a chat: what is waiting on you, what is in the queue, who is working on what, and how work flows between bots, workers and pull requests.
+A control room for your [Orca](https://github.com/stablyai/orca) bots, in a workspace editor tab. It answers four questions without opening a chat: what is waiting on you, what is in the queue, who is working on what, and how work flows between bots, workers and pull requests.
 
 It only shows, with one exception you turn on yourself: if you pick a bot in the Queue's **Send choices to** menu, a click on an option of a question sends your choice to that bot, once. With nobody picked (the default) it sends nothing, ever. It never writes to an agent or a terminal, never answers an item by itself, and never presses a permission for you. Any other click takes Orca to a chat, a terminal or a workspace.
 
@@ -33,14 +33,16 @@ The panel updates by itself every few seconds, follows Orca's light or dark them
 ## Install
 
 ```sh
-orca plugin install https://github.com/onegaop/orca-regia-plugin.git#v0.8.6 --json
+orca plugin install https://github.com/onegaop/orca-regia-plugin.git --json
 ```
 
 Orca answers with what the plugin would be granted and a command to approve it. Read that list (it is the one below), then run the command it prints. To try it from a folder while you change it: `orca plugin dev load <folder> --json`.
 
 This is the onegaop fork of cryptosecco’s MIT-licensed Regia. Needs Orca 1.4.259 or newer. English only, for now.
 
-The sidebar remains available. To open the same live dashboard in its own editor tab, use **New Regia Dashboard** from the tab bar’s **+** menu or the command palette in a workspace. It creates an untitled `.regia-board` buffer that you can close without saving. The tab uses the same worker and settings as the sidebar.
+To open the live dashboard, use **New Regia Dashboard** from the tab bar’s **+** menu or the command palette in a workspace. It creates an untitled `.regia-board` buffer that you can close without saving.
+
+If the dashboard shows **Bots: the CLI is not answering**, run `orca plugin logs onegaop.regia`. The `bot list` log records the failure reason, elapsed time, cache age and retry delay, as well as recovery. It excludes CLI output and the executable path.
 
 ## What it is allowed to do
 
@@ -52,7 +54,7 @@ It asks Orca for six capabilities:
 |---|---|
 | `workspace:read` | listing workspaces, to take you to one on a click; hearing when one changes |
 | `agent:read` | hearing when an agent's status changes, to refresh at once |
-| `workspace:write` | the click: show a workspace, focus a terminal, show the right sidebar. Nothing else is written |
+| `workspace:write` | open a workspace or focus a terminal when you click a card |
 | `notifications:show` | the desktop notification; a setting turns it off |
 | `storage:own` | remembering which waits you were already told about, which lanes you collapsed, which bot receives your choices, and which choices were already sent |
 | `settings:own` | reading the settings below |
@@ -173,7 +175,7 @@ orca plugin test . --json
 
 | File | What it does |
 |---|---|
-| `orca-plugin.json` | the manifest: panel, command, status bar item, events, settings, capabilities |
+| `orca-plugin.json` | the manifest: editor, status bar item, events, settings, capabilities |
 | `src/worker.ts` | the worker: reading rounds that never overlap, the status bar, notifications, the click |
 | `src/fonti.ts` | the sources outside the plugin API: the CLI's fixed command list, the bot folders, the optional state file, the audit sandbox |
 | `src/norma.ts` | pure functions: from raw data to the picture the panel draws |

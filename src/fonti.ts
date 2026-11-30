@@ -117,11 +117,21 @@ export function dipendenzeVere(): Dipendenze {
       }
     },
     adesso: () => Date.now(),
-    lancia: (eseguibile, argomenti, timeout = 10_000) =>
+    lancia: (eseguibile, argomenti, timeout = CLI_TIMEOUT_MS) =>
       new Promise((ok, no) => {
-        execFile(eseguibile, argomenti, { timeout, killSignal: "SIGKILL", maxBuffer: 16 * 1024 * 1024, windowsHide: true }, (errore, stdout) =>
-          errore ? no(errore) : ok(String(stdout))
-        )
+        execFile(eseguibile, argomenti, { timeout, killSignal: "SIGKILL", maxBuffer: 16 * 1024 * 1024, windowsHide: true }, (errore, stdout) => {
+          if (!errore) return ok(String(stdout))
+          // Orca can send an error envelope with a non-zero exit code. Keep only its machine code.
+          if (argomenti[0] === 'bot' && argomenti[1] === 'list' && typeof errore.code === 'number') {
+            try {
+              const codice = codiceSicuro(JSON.parse(String(stdout))?.error?.code)
+              if (codice) return no(new ErroreRispostaCli('Orca CLI returned an error', 'orca_error', codice))
+            } catch {
+              // Some failures do not produce a JSON envelope.
+            }
+          }
+          no(errore)
+        })
       }),
     lanciaCon: (eseguibile, argomenti, ingresso) =>
       new Promise((ok, no) => {
@@ -241,6 +251,26 @@ export async function mandaScelta(dip: Dipendenze, eseguibile: string, x: { bot:
 export const espandi = (percorso: string, casa: string): string =>
   percorso === '~' ? casa : percorso.startsWith('~/') ? casa + percorso.slice(1) : percorso
 
+const codiceSicuro = (valore: unknown): string | undefined =>
+  typeof valore === 'string' && /^[a-z0-9_-]{1,64}$/i.test(valore) ? valore : undefined
+
+class ErroreRispostaCli extends Error {
+  constructor(messaggio: string, readonly motivo: 'orca_error' | 'invalid_response', readonly codice?: string) {
+    super(messaggio)
+  }
+}
+
+function diagnosiLista(errore: unknown) {
+  if (errore instanceof ErroreRispostaCli) return { reason: errore.motivo, code: errore.codice }
+  if (errore instanceof SyntaxError) return { reason: 'invalid_json' }
+  const processo = errore as { code?: unknown; killed?: boolean; signal?: unknown } | null
+  if (processo?.killed && processo.signal === 'SIGKILL') return { reason: 'timeout' }
+  if (processo?.signal) return { reason: 'signal', signal: codiceSicuro(processo.signal) }
+  if (typeof processo?.code === 'number') return { reason: 'exit_error', exitCode: processo.code }
+  const codice = codiceSicuro(processo?.code)
+  return codice ? { reason: 'process_error', code: codice } : { reason: 'query_error' }
+}
+
 /** Un comando, con il primo eseguibile che risponde. Restituisce `result`. */
 async function comando(dip: Dipendenze, eseguibili: string[], nome: NomeComando, bot?: string, timeout?: number): Promise<any> {
   const argomenti = argomentiDi(nome, bot)
@@ -248,7 +278,9 @@ async function comando(dip: Dipendenze, eseguibili: string[], nome: NomeComando,
   for (const eseguibile of eseguibili) {
     try {
       const dati = JSON.parse(await dip.lancia(eseguibile, argomenti, timeout))
-      if (!dati?.ok) throw new Error(String(dati?.error?.message ?? dati?.error?.code ?? 'response not ok'))
+      if (!dati?.ok) {
+        throw new ErroreRispostaCli(String(dati?.error?.message ?? dati?.error?.code ?? 'response not ok'), 'orca_error', codiceSicuro(dati?.error?.code))
+      }
       return dati.result
     } catch (errore) {
       ultimo = errore
@@ -258,6 +290,7 @@ async function comando(dip: Dipendenze, eseguibili: string[], nome: NomeComando,
 }
 
 export const ROUND_MS = 12_000
+const CLI_TIMEOUT_MS = 10_000
 const RETRY_MS = 60_000
 const LIST_TTL_MS = 15_000
 const MIN_DETAIL_MS = 5_500
@@ -281,6 +314,7 @@ export const memoriaCli = (): MemoriaCli => ({ buono: null, grezza: null, turno:
 export async function leggiCliAGiri(dip: Dipendenze, percorsoOrca: string, mem: MemoriaCli, opzioni: {
   tutto?: boolean; prioritario?: string; tuttiGliItem?: boolean; quanti?: number
   pubblica?: (dati: CliGrezza) => Promise<void>
+  registraLista?: (esito: Record<string, string | number | boolean | undefined>) => void
 } = {}): Promise<CliGrezza> {
   const fonte = percorsoOrca.trim()
   if (mem.fonte !== fonte) Object.assign(mem, memoriaCli(), { fonte, erroreLista: undefined, quandoLista: undefined })
@@ -289,28 +323,44 @@ export async function leggiCliAGiri(dip: Dipendenze, percorsoOrca: string, mem: 
   const leggi = (exe: string, nome: NomeComando, bot?: string) => {
     const ms = rimane()
     if (ms <= 0) throw new Error("CLI round deadline reached")
-    return comando(dip, [exe], nome, bot, Math.min(ms, 10_000))
+    return comando(dip, [exe], nome, bot, Math.min(ms, CLI_TIMEOUT_MS))
   }
   const candidati = [...new Set([mem.buono, fonte && espandi(fonte, dip.casa), ORCA_APP, "orca"].filter(Boolean))] as string[]
   let bots = mem.grezza?.bots ?? []
   if (opzioni.tutto || dip.adesso() >= (mem.riprova.get("bot") ?? (mem.quandoLista === undefined ? 0 : mem.quandoLista + LIST_TTL_MS))) {
+    const inizio = performance.now()
+    const ripresa = Boolean(mem.erroreLista)
+    const durata = () => Math.round(performance.now() - inizio)
+    let guasto: ReturnType<typeof diagnosiLista> | undefined
+    let origine = 'path'
     for (const e of candidati) {
+      origine = fonte && e === espandi(fonte, dip.casa) ? 'configured' : e === ORCA_APP ? 'bundled' : 'path'
       try {
         const lista = await leggi(e, "bot")
-        if (!Array.isArray(lista?.bots)) throw new Error("Invalid bot list")
+        if (!Array.isArray(lista?.bots)) throw new ErroreRispostaCli('Invalid bot list', 'invalid_response')
         bots = botUnici(lista.bots)
         mem.buono = e
         mem.erroreLista = undefined
         mem.quandoLista = dip.adesso()
         mem.riprova.delete("bot")
+        if (ripresa) opzioni.registraLista?.({ status: 'recovered', source: origine, elapsedMs: durata() })
         break
       } catch (errore) {
         mem.erroreLista = String((errore as Error)?.message ?? errore)
+        guasto = diagnosiLista(errore)
         // A reachable executable that fails a query must not silently switch environments.
         if ((errore as NodeJS.ErrnoException)?.code !== "ENOENT") break
       }
     }
-    if (mem.erroreLista) mem.riprova.set("bot", dip.adesso() + RETRY_MS)
+    if (guasto && mem.erroreLista) {
+      const ora = dip.adesso()
+      mem.riprova.set("bot", ora + RETRY_MS)
+      opzioni.registraLista?.({
+        status: 'failed', ...guasto, source: origine, elapsedMs: durata(), timeoutMs: CLI_TIMEOUT_MS,
+        cacheAgeMs: mem.quandoLista === undefined ? undefined : Math.max(0, ora - mem.quandoLista),
+        retryInMs: RETRY_MS
+      })
+    }
   }
   const buono = mem.buono
   if (!buono) throw new Error(mem.erroreLista || "Orca CLI unavailable")

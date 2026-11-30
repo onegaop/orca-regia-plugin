@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.8.7 (onegaop fork)
+
+- Log bot roster query failures and recovery, distinguishing timeouts, Orca errors, process errors, and malformed responses.
+- Remove the right-sidebar contribution. The dashboard remains available through **New Regia Dashboard** in a workspace, and the status bar continues to show health.
+
 ## 0.8.6 (onegaop fork)
 
 - Publish an early snapshot during a refresh and bound CLI reads to a 12-second round with at most three concurrent queries. Failed background queries cool down for a minute. Manual refresh can retry them.

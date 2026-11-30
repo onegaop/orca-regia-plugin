@@ -9,12 +9,11 @@
 import type { OrcaWorkerApi } from 'orca/worker'
 import { CASE_BOT, comandiARotazione, dipendenzeVere, eseguibileBuono, espandi, FILE_DI_CASA, ID_BOT, leggiCliAGiri, leggiFoto, leggiItem, leggiMotore, leggiRegistro, leggiSandbox, mandaScelta, memoriaCli, SANDBOX, type Dipendenze } from './fonti'
 import { attesaNuove, botScelteDa, chiaveScelta, componi, corto, destinoScelte, fotoDi, messaggioScelta, normaCli, normaDomanda, normaMotore, normaSandbox, proveFinite, quesitiDi, richiestaScelta, scelteVive, testoAvviso, voceBarra, type FotoBot, type ParteCli } from './norma'
-import { impostazioniDa, NOME, type Impostazioni } from './opzioni'
+import { impostazioniDa, type Impostazioni } from './opzioni'
 import type { Bersaglio, BotScelte, EsitoScelta, Prova, Quadro, SceltaInviata } from './protocol'
 
-/** L'id della voce nella barra di stato e quello del comando, come nel manifest. */
+/** L'id della voce nella barra di stato, come nel manifest. */
 const VOCE = 'status'
-const COMANDO = 'show'
 /** Le impostazioni del manifest, per chiave. */
 const CHIAVI = ['queueBot', 'titleFormat', 'laneOrder', 'animations', 'refreshSeconds', 'notifications', 'expectedBots', 'stateFile', 'orcaCli'] as const
 const PRIMO_GIRO_MS = 1500
@@ -237,6 +236,7 @@ export function avvia(orca: OrcaWorkerApi, dip: Dipendenze = dipendenzeVere()): 
         }
         const grezza = await leggiCliAGiri(dip, imp.orca, memoria, {
           tutto, quanti, prioritario: orchestratore, tuttiGliItem: !imp.codaBot,
+          registraLista: (esito) => orca.log('bot list ' + JSON.stringify(esito)),
           pubblica: async (dati) => {
             aggiornaCli(dati)
             await pubblica(false, true).catch((e) => orca.log("quadro intermedio: " + messaggio(e)))
@@ -510,17 +510,6 @@ export function avvia(orca: OrcaWorkerApi, dip: Dipendenze = dipendenzeVere()): 
     if (!prova) return { stato: 'sconosciuta' as const, nome: '', testo: '' }
     const testo = prova.registro ? await leggiRegistro(dip, prova.registro) : null
     return testo === null ? { stato: 'manca' as const, nome: prova.registro, testo: '' } : { stato: 'pronto' as const, nome: prova.registro, testo }
-  })
-
-  // Il comando della palette e il clic sulla voce di stato: fanno comparire la barra destra, dove
-  // sta il pannello. Un plugin non può aprire direttamente il proprio pannello.
-  orca.commands.register(COMANDO, async () => {
-    try {
-      await orca.host.call('commands.run', { action: 'sidebar.right.toggle' })
-      return `${NOME} is in the right sidebar.`
-    } catch (e) {
-      return 'Cannot open the sidebar: ' + messaggio(e)
-    }
   })
 
   for (const evento of ['agent.status.changed', 'workspace.changed', 'workspace.created', 'workspace.removed'] as const) {

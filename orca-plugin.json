@@ -2,7 +2,7 @@
   "manifestVersion": 2,
   "id": "regia",
   "name": "Regia (onegaop fork)",
-  "version": "0.8.6",
+  "version": "0.8.7",
   "description": "A control room for your Orca bots: what is waiting on you, the queue by priority, who is working on what, and how work flows between bots, workers and pull requests. Read-only, unless you pick a bot in the Queue's Send choices to menu: then a click on an option of a question sends your choice to that bot.",
   "author": {
     "name": "cryptosecco"
@@ -74,30 +74,13 @@
         "extension": ".regia-board"
       }
     ],
-    "panels": [
-      {
-        "id": "regia",
-        "title": "Regia",
-        "icon": "gauge",
-        "entry": "panel/index.html",
-        "ui": "html"
-      }
-    ],
-    "commands": [
-      {
-        "id": "show",
-        "title": "Regia: show the panel",
-        "when": "global"
-      }
-    ],
     "statusBarItems": [
       {
         "id": "status",
         "text": "Regia",
         "icon": "gauge",
         "tone": "neutral",
-        "tooltip": "Regia: what is waiting on you",
-        "command": "show"
+        "tooltip": "Regia: what is waiting on you"
       }
     ],
     "events": [

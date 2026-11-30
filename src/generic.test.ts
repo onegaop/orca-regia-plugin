@@ -3,7 +3,7 @@
 // optional state file, the settings, and what the worker reads and launches.
 import { afterEach, assert, mockHost, mountWorker, test } from 'orca/testing'
 import { BOTS, HOME, demoCli, demoHomes, demoSandbox, demoState } from '../demo/demo.mjs'
-import { COMANDI, leggiCliAGiri, leggiMascotta, leggiSandbox, memoriaCli, ROUND_MS, type Dipendenze } from './fonti'
+import { COMANDI, dipendenzeVere, leggiCliAGiri, leggiMascotta, leggiSandbox, memoriaCli, ROUND_MS, type Dipendenze } from './fonti'
 import { componi, componiCoda, leggiTitolo, normaCli, normaMotore, normaSandbox, orchestratoreTra, ordinaProgetti, proveFinite, testoAvviso, voceBarra } from './norma'
 import { impostazioniDa, NEUTRE, NOME, type Opzioni } from './opzioni'
 import { avvia, deactivate } from './worker'
@@ -230,11 +230,11 @@ afterEach(async () => {
 })
 async function monta(f: Finte, settings: Record<string, unknown> = {}, storage: Record<string, any> = {}) {
   const host = mockHost({
-    results: { 'workspace.list': { workspaces: [], truncated: false }, 'terminal.focus': { focused: true }, 'workspace.open': { opened: true }, 'commands.run': { ran: true }, 'notifications.show': { delivered: true }, 'statusBar.update': { ok: true } },
+    results: { 'workspace.list': { workspaces: [], truncated: false }, 'terminal.focus': { focused: true }, 'workspace.open': { opened: true }, 'notifications.show': { delivered: true }, 'statusBar.update': { ok: true } },
     settings,
     storage
   })
-  const worker = await mountWorker({ default: (orca) => avvia(orca, f.dip), deactivate }, { host, events: ['agent.status.changed', 'workspace.changed', 'workspace.created', 'workspace.removed'], commands: ['show'] })
+  const worker = await mountWorker({ default: (orca) => avvia(orca, f.dip), deactivate }, { host, events: ['agent.status.changed', 'workspace.changed', 'workspace.created', 'workspace.removed'], commands: [] })
   attivo = worker
   return { host, worker }
 }
@@ -307,32 +307,60 @@ test("16 bots: fast data publishes while a query waits 10s and permanent faults 
   assert.equal(guasti, 1)
 })
 
-test("paired bot list failure retains cache and the visible fault until recovery", async () => {
+test("bot list failures retain the cache and log a safe reason until recovery", async () => {
   const f = finte()
   const lancia = f.dip.lancia
-  let ora = NOW, giu = false, tentativi = 0
+  let ora = NOW, guasto = '', tentativi = 0
   f.dip.adesso = () => ora
   f.dip.lancia = async (exe, args, timeout) => {
     if (args[0] === "bot" && args[1] === "list") {
       tentativi++
-      if (giu) throw new Error("paired server unavailable")
+      if (guasto === 'timeout') throw Object.assign(new Error('private executable path'), { killed: true, signal: 'SIGKILL' })
+      if (guasto === 'orca_error') return JSON.stringify({ ok: false, error: { code: 'runtime_unavailable', message: 'private server details' } })
     }
     return lancia(exe, args, timeout)
   }
   const { worker } = await monta(f)
   const prima = await worker.request("regia.aggiorna")
-  giu = true
+  guasto = 'timeout'
   ora += 16_000
   const vecchia = await worker.request("regia.aggiorna")
   assert.deepEqual(vecchia.bot.map((b: any) => b.id), prima.bot.map((b: any) => b.id))
   assert.equal(vecchia.fonti.cli.ok, false)
   assert.equal(vecchia.fonti.cli.quando, NOW)
-  assert.match(vecchia.fonti.cli.errore, /paired server unavailable/)
-  giu = false
+  guasto = 'orca_error'
+  assert.equal((await worker.request("regia.aggiorna")).fonti.cli.ok, false)
+  guasto = ''
   const ripresa = await worker.request("regia.aggiorna")
   assert.equal(ripresa.fonti.cli.ok, true)
   assert.equal(ripresa.fonti.cli.quando, ora)
-  assert.equal(tentativi, 3)
+  assert.equal(tentativi, 4)
+  const log = worker.logs.filter((line) => line.startsWith('bot list '))
+  const esiti = log.map((line) => JSON.parse(line.slice('bot list '.length)))
+  assert.deepEqual(esiti.map((e) => e.status), ['failed', 'failed', 'recovered'])
+  assert.equal(esiti[0].reason, 'timeout')
+  assert.equal(esiti[0].cacheAgeMs, 16_000)
+  assert.equal(esiti[0].retryInMs, 60_000)
+  assert.equal(esiti[1].reason, 'orca_error')
+  assert.equal(esiti[1].code, 'runtime_unavailable')
+  assert.doesNotMatch(log.join('\n'), /private/)
+})
+
+test("the production CLI launcher preserves Orca's error code on a nonzero bot-list exit", async () => {
+  const { lancia } = dipendenzeVere()
+  // Node runs a local fixture with Orca's argv and JSON envelope; it never contacts Orca.
+  const { mkdtemp, rm, writeFile } = await import('node:fs/promises')
+  const { tmpdir } = await import('node:os')
+  const { join } = await import('node:path')
+  if (process.platform === 'win32') return
+  const directory = await mkdtemp(join(tmpdir(), 'regia-cli-'))
+  try {
+    const fixture = join(directory, 'orca')
+    await writeFile(fixture, '#!/bin/sh\nprintf "%s\\n" \'{"ok":false,"error":{"code":"runtime_unavailable"}}\'\nexit 1\n', { mode: 0o700 })
+    await assert.rejects(() => lancia(fixture, ['bot', 'list', '--json']), { motivo: 'orca_error', codice: 'runtime_unavailable' })
+  } finally {
+    await rm(directory, { recursive: true, force: true })
+  }
 })
 
 test('worker, nothing configured: a full picture, no state file looked for, read-only commands only', async () => {
@@ -717,7 +745,7 @@ const DODICI = { item: `${ATLAS}:demo-12`, evento: 'ev-12', q: 0, o: 1 }
 /** The «Send choices to» menu set to a bot, as the plugin's storage keeps it. */
 const scelto = (b: { id: string; name: string }) => ({ 'scelte.bot': { id: b.id, nome: b.name } })
 
-test('the dashboard tab adds no capabilities and reuses the panel entry', async () => {
+test('the dashboard tab is the only plugin surface and adds no capabilities', async () => {
   // The bot that receives choices is picked in the panel and kept in the plugin's storage, not in a setting:
   // a new setting would count as more access, and Orca would ask everyone to approve the update again.
   const { readFileSync } = await import('node:fs')
@@ -725,8 +753,9 @@ test('the dashboard tab adds no capabilities and reuses the panel entry', async 
   assert.equal(m.execution, 'trusted-worker')
   assert.deepEqual(m.capabilities.map((c: { kind: string }) => c.kind).sort(), ['agent:read', 'notifications:show', 'settings:own', 'storage:own', 'workspace:read', 'workspace:write'])
   assert.deepEqual(m.contributes.settings.map((x: { key: string }) => x.key), ['queueBot', 'titleFormat', 'laneOrder', 'animations', 'notifications', 'refreshSeconds', 'expectedBots', 'stateFile', 'orcaCli'])
-  assert.deepEqual(Object.keys(m.contributes).sort(), ['commands', 'customEditors', 'events', 'newFiles', 'panels', 'settings', 'statusBarItems'])
-  assert.equal(m.contributes.customEditors[0].entry, m.contributes.panels[0].entry)
+  assert.deepEqual(Object.keys(m.contributes).sort(), ['customEditors', 'events', 'newFiles', 'settings', 'statusBarItems'])
+  assert.equal(m.contributes.customEditors[0].entry, 'panel/index.html')
+  assert.equal(m.contributes.statusBarItems[0].command, undefined)
   assert.deepEqual(m.contributes.customEditors[0].extensions, [m.contributes.newFiles[0].extension])
 })
 
