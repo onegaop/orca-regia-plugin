@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.8.6 (onegaop fork)
+
+- Publish an early snapshot during a refresh and bound CLI reads to a 12-second round with at most three concurrent queries. Failed background queries cool down for a minute. Manual refresh can retry them.
+- Keep the last successful bot roster when a paired lookup fails and show the CLI fault with the original roster timestamp. Adapted from [cryptosecco/orca-regia-plugin#6](https://github.com/cryptosecco/orca-regia-plugin/pull/6), whose f20fb085c change by wolverin0 builds on #4. The Windows environment and path changes are outside this release.
+- Keep long display names within their cards. The diagram preserves the full name in its tooltip. Open the same dashboard in a workspace editor tab with **New Regia Dashboard**.
+
 ## 0.8.5 — 2026-11-27
 
 - The options of a question in the Queue are buttons, one per line, with the recommended one marked; an item with several questions gets one group per question, and an option's note shows under its label.

@@ -265,7 +265,7 @@ h2 small.num { margin-left: auto; color: var(--testo); font-weight: 600; font-si
 
 /* Panoramica: il diagramma in cima, poi le schede dei bot; nella scheda del bot che tiene la coda c'è la coda in breve */
 .diagramma { border: 1px solid var(--riga); background: var(--velo); padding: 10px 6px 6px; }
-.diagramma svg { display: block; width: 100%; height: auto; overflow: visible; }
+.diagramma > svg { display: block; width: 100%; height: auto; overflow: visible; }
 .diagramma > .largo { display: none; }
 .nodo rect { fill: var(--sup); stroke: var(--c, var(--menta2)); stroke-width: 1.5; }
 .nodo.acceso rect { stroke-width: 2; filter: drop-shadow(0 0 5px var(--c)); }
@@ -497,7 +497,7 @@ h2 small.num { margin-left: auto; color: var(--testo); font-weight: 600; font-si
 .fuori b { color: var(--ambra); font-weight: 700; }
 .fuori .tasto { margin-left: 4px; }
 
-.bots { display: grid; gap: 22px 14px; grid-template-columns: 1fr; padding-top: 4px; align-items: start; }
+.bots { display: grid; gap: 22px 14px; grid-template-columns: minmax(0, 1fr); padding-top: 4px; align-items: start; }
 .bot { min-width: 0; padding: 12px 12px 9px; }
 .bot.previsto { position: relative; border: 1.5px dashed var(--riga); --c: var(--tenue); background: transparent; opacity: 0.85; }
 .bot-testa { display: flex; gap: 11px; align-items: flex-start; min-width: 0; margin-bottom: 14px; }
@@ -507,7 +507,7 @@ h2 small.num { margin-left: auto; color: var(--testo); font-weight: 600; font-si
 .bot.previsto .bot-testa { margin-bottom: 10px; }
 .bot-chi { flex: 1; min-width: 0; }
 .bot-riga { display: flex; gap: 4px 9px; align-items: baseline; flex-wrap: wrap; min-width: 0; }
-.bot-nome { font-size: 13.5px; font-weight: 700; color: var(--testo); }
+.bot-nome { min-width: 0; max-width: 100%; overflow-wrap: anywhere; font-size: 13.5px; font-weight: 700; color: var(--testo); }
 .bot-riga .stato { margin-left: auto; }
 .bot-cosa { color: var(--tenue); margin-top: 3px; font-size: 11.5px; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
 .bot .stat { padding-top: 7px; border-top: 1px dashed var(--riga2); }

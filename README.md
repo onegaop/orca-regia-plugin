@@ -33,12 +33,14 @@ The panel updates by itself every few seconds, follows Orca's light or dark them
 ## Install
 
 ```sh
-orca plugin install cryptosecco/orca-regia-plugin --json
+orca plugin install https://github.com/onegaop/orca-regia-plugin.git#v0.8.6 --json
 ```
 
 Orca answers with what the plugin would be granted and a command to approve it. Read that list (it is the one below), then run the command it prints. To try it from a folder while you change it: `orca plugin dev load <folder> --json`.
 
-Needs Orca 1.4.259 or newer. English only, for now.
+This is the onegaop fork of cryptosecco’s MIT-licensed Regia. Needs Orca 1.4.259 or newer. English only, for now.
+
+The sidebar remains available. To open the same live dashboard in its own editor tab, use **New Regia Dashboard** from the tab bar’s **+** menu or the command palette in a workspace. It creates an untitled `.regia-board` buffer that you can close without saving. The tab uses the same worker and settings as the sidebar.
 
 ## What it is allowed to do
 
@@ -57,7 +59,7 @@ It asks Orca for six capabilities:
 
 ### What it reads
 
-- **The `orca` CLI**, one command at a time, from a fixed list of nine read commands: `bot list`, `bot item list`, `bot work list`, `bot chats`, `worktree ps`, `automations list`, `orchestration inbox`, `orchestration worker-list`, and `bot item show <number>` (only right before sending a choice). A bot enters a command only by its id.
+- **The `orca` CLI**, up to three concurrent refresh reads from a fixed list of nine read commands: `bot list`, `bot item list`, `bot work list`, `bot chats`, `worktree ps`, `automations list`, `orchestration inbox`, `orchestration worker-list`, and `bot item show <number>` (only right before sending a choice). A bot enters a command only by its id.
 - **`~/.orca/bots/<bot>/bot.json`**, for the bot's id, name and avatar; and the bot's uploaded picture in that folder, if it has one (up to 1 MB, checked to be a real image, links refused).
 - **Orca's own mascot pictures**, from the Orca app on your machine, for bots that use one. The plugin does not ship them.
 - **`~/orca/sandbox/`, only if that folder exists**: the status files in `attive/` (only `*.json`, up to 64 kB each, links refused) and, when you open a finished run, its log in `registri/` (only a `.log` file named by that run's status file, up to 512 kB). See "The audit sandbox". If the folder is not there, nothing in it is read or watched.
@@ -87,7 +89,7 @@ Everything works with nothing set. Settings → Plugins → Regia:
 | **Project order** | empty | Project names separated by commas, in the order you want their lanes. Others follow alphabetically. |
 | **Animations** | follow the system | "Off" stops them always. |
 | **Notify when something new is waiting on you** | on | |
-| **Slow refresh, in seconds** | 20 | The queue, agent states and messages are re-read every 4 seconds; everything else in turns, and this is how long a full turn takes (10 to 300). |
+| **Slow refresh, in seconds** | 20 | Refresh attempts start about every 4 seconds when sources are fast. Other reads rotate toward this target (10 to 300 seconds), subject to the round budget. |
 | **Bots not there yet** | empty | Names shown dashed in the diagram until a bot with that name exists. |
 | **State file (optional)** | empty | See "The optional state file" below. Empty: off. |
 | **Orca CLI executable** | empty | Only if `orca` is somewhere unusual. Empty: Orca's own CLI, then `orca` on the PATH. |

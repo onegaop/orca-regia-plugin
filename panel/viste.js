@@ -619,13 +619,34 @@ const lettereNome = (w, grande = true) => Math.floor((w - 8) / (grande ? 7.6 : 6
  * Un nome su una riga o, se non ci sta, su due: si va a capo a uno spazio quando c'è, altrimenti dove
  * finisce la riga. Solo se non basta nemmeno la seconda riga si tronca, e lì.
  */
-export function spezza(nome, n) {
-  const t = String(nome)
-  if (t.length <= n) return [t]
-  const spazio = t.lastIndexOf(' ', n)
-  const taglio = spazio >= Math.min(3, n) ? spazio : n
-  return [t.slice(0, taglio).trimEnd(), tronca(t.slice(taglio).trimStart(), n)]
+const grafemi = new Intl.Segmenter(undefined, { granularity: "grapheme" })
+const pesoNome = (s) => /^[\x20-\x7e]$/.test(s) ? 1 : 2
+export function spezza(nome, n, maxRighe = 2) {
+  let restano = [...grafemi.segment(String(nome))].map(({ segment }) => segment)
+  const righe = []
+  for (let i = 0; i < maxRighe && restano.length; i++) {
+    let misura = 0, fine = 0
+    while (fine < restano.length && misura + pesoNome(restano[fine]) <= n) misura += pesoNome(restano[fine++])
+    if (fine === restano.length) {
+      righe.push(restano.join(""))
+      break
+    }
+    if (i === maxRighe - 1) {
+      while (fine > 0 && misura + pesoNome("…") > n) misura -= pesoNome(restano[--fine])
+      righe.push(restano.slice(0, fine).join("").trimEnd() + "…")
+      break
+    }
+    const spazio = restano.slice(0, fine + 1).lastIndexOf(" ")
+    fine = spazio >= 3 ? spazio + 1 : Math.max(1, fine)
+    righe.push(restano.slice(0, fine).join("").trimEnd())
+    restano = restano.slice(fine)
+  }
+  return righe
 }
+
+/** Bound the text viewport to the card even when system font fallback is wider. */
+const nomeSvg = (testo, x, y, w, centro, piccolo = false) =>
+  `<svg x="${x}" y="${y - 13}" width="${w}" height="17" overflow="hidden"><text class="nome${piccolo ? " piccolo" : ""}" x="${centro ? w / 2 : 0}" y="13" text-anchor="${centro ? "middle" : "start"}">${e(testo ?? "")}</text></svg>`
 
 // ---------- gli agenti avviati da un bot: il bollino sul nodo e i nodini appesi sotto ----------
 const STATO_FIGLIO = { lavoro: T.stato.working, aspetta: T.stato.waitingOnYou, finito: T.stato.done, errore: T.stato.failed, fermo: T.stato.idle }
@@ -673,7 +694,7 @@ function nodo({ x, y, w, h, figli = null, ora = 0, k = 'fermo', forma = 'carta',
     const s = conFoto ? 30 : h >= 50 ? 24 : 20, ix = x - w / 2 + (conFoto ? 8 : 10), tx = ix + s + 9, larghi = Math.floor((w - (tx - (x - w / 2)) - 5) / 5.75)
     const y0 = y - (righe.length * 12) / 2 + 3, ultima = righe.length - 1
     const faccia = ritrattoSvg(ico, foto, ix, y - s / 2, s, id, sua, emoji)
-    dentro = `${faccia}<text class="nome" x="${tx}" y="${y0}">${e(tronca(nome, Math.floor(larghi * 0.76)))}</text>${righe.map((r, i) => (pillola && i === ultima ? '' : `<text class="ruolo${i === ultima && righe.length > 1 ? ' st' : ''}" x="${tx}" y="${y0 + 12.5 * (i + 1)}">${e(stringi(r, larghi))}</text>`)).join('')}`
+    dentro = `${faccia}${nomeSvg(spezza(nome, Math.floor(larghi * 0.76), 1)[0], tx, y0, x + w / 2 - tx - 4, false)}${righe.map((r, i) => (pillola && i === ultima ? '' : `<text class="ruolo${i === ultima && righe.length > 1 ? ' st' : ''}" x="${tx}" y="${y0 + 12.5 * (i + 1)}">${e(stringi(r, larghi))}</text>`)).join('')}`
     if (pillola) {
       const t = stringi(righe[ultima], larghi - 3) + ' ›', yp = y0 + 12.5 * righe.length
       tasto = `<g class="pillola clic c-${k}"${pillola.azione}${info(pillola.dice)}${premibile(pillola.chiave, pillola.dice.join('. '))}><rect x="${tx - 4.5}" y="${yp - 10}" width="${Math.round(t.length * (id === 'l' ? 6.35 : 5.75) + 9)}" height="14"/><text class="ruolo" x="${tx}" y="${yp}">${e(t)}</text></g>`
@@ -682,7 +703,7 @@ function nodo({ x, y, w, h, figli = null, ora = 0, k = 'fermo', forma = 'carta',
     const s = conFoto ? 32 : h >= 62 ? 28 : 16, alto = y - h / 2, larghi = Math.floor((w - 8) / 5.75)
     const yn = alto + s + (conFoto ? 21 : h >= 62 ? 23 : 19)
     // Con `aCapo` il nome resta intero: se non sta su una riga va su due, e la carta è più alta di 13.
-    const nomi = aCapo ? spezza(nome, lettereNome(w, h >= 62)) : [tronca(nome, lettereNome(w, h >= 62))]
+    const nomi = aCapo ? spezza(nome, lettereNome(w, h >= 62)) : spezza(nome, lettereNome(w, h >= 62), 1)
     const giu = (nomi.length - 1) * 13
     // Il bollino: un conteggio in alto a destra, dentro la carta, quando la scritta sul filo non ci starebbe.
     // Dice «3 msg», non solo «3»: accanto al bollino dei figli (in alto a sinistra) un numero nudo si
@@ -690,11 +711,11 @@ function nodo({ x, y, w, h, figli = null, ora = 0, k = 'fermo', forma = 'carta',
     const scritto = bollino ? T.diagramma.msgBadge(bollino.n) : ''
     const lb = bollino ? scritto.length * 4.9 + 6 : 0
     const segno = bollino ? `<g class="bollino${bollino.vivo ? ' vivo' : ''}"><rect x="${x + w / 2 - lb - 4}" y="${alto + 4}" width="${lb}" height="12"/><text x="${x + w / 2 - 4 - lb / 2}" y="${alto + 13}" text-anchor="middle">${e(scritto)}</text></g>` : ''
-    dentro = `${ritrattoSvg(ico, foto, x - s / 2, alto + 7, s, id, sua, emoji)}${nomi.map((t, i) => `<text class="nome${h >= 62 ? '' : ' piccolo'}" x="${x}" y="${yn + i * 13}" text-anchor="middle">${e(t)}</text>`).join('')}${righe.map((r, i) => `<text class="ruolo${i === righe.length - 1 ? ' st' : ''}" x="${x}" y="${yn + giu + 12.5 * (i + 1)}" text-anchor="middle">${e(tronca(r, larghi))}</text>`).join('')}${segno}`
+    dentro = `${ritrattoSvg(ico, foto, x - s / 2, alto + 7, s, id, sua, emoji)}${nomi.map((t, i) => nomeSvg(t, x - w / 2 + 4, yn + i * 13, w - 8, true, h < 62)).join("")}${righe.map((r, i) => `<text class="ruolo${i === righe.length - 1 ? ' st' : ''}" x="${x}" y="${yn + giu + 12.5 * (i + 1)}" text-anchor="middle">${e(tronca(r, larghi))}</text>`).join('')}${segno}`
   }
   const preme = azione ? premibile('nodo:' + nome, [nome, ...righe, bollino ? bollino.dice : '', dice[dice.length - 1] || ''].filter(Boolean).join(', ')) : ''
   const appesi = figli ? figliSvg(figli, x - w / 2, y + h / 2, y - h / 2, { nome, ora }).html : ''
-  return `<g class="nodo c-${k}${acceso ? ' acceso' : ''}${azione ? ' clic' : ''} ${classe}"${azione}${dice.length ? info(dice) : ''}${preme}>${riquadro}${dentro}</g>${tasto}${appesi}`
+  return `<g class="nodo c-${k}${acceso ? ' acceso' : ''}${azione ? ' clic' : ''} ${classe}"${azione}${dice.length ? info(dice) : ''}${preme}>${riquadro}<title>${e(nome)}</title>${dentro}</g>${tasto}${appesi}`
 }
 
 function disegno(f, largo, vista = {}) {
@@ -1208,7 +1229,7 @@ const titoloPulito = (q, b, item) => {
 function tabellaBot(b, ora, n, q, vista) {
   const [k, testo] = statoBot(b)
   const prove = inSandbox(q).perBot.get(b.id)
-  const testa = `<div class="bot-testa">${ritratto({ nome: b.nome, ico: chiaveIcona(b), bot: true, foto: b.foto, sua: suaDi(b), emoji: b.emoji ?? null, sbx: prove })}<div class="bot-chi"><div class="bot-riga"><span class="bot-nome taglia">${e(b.nome)}</span><span class="stato ${k}">${segno(k)}${e(testo)}</span></div><p class="bot-cosa">${e(b.specialita)}</p>${tastiSandbox(prove, 'bot:' + b.id)}${chatDi(b) ? `<button type="button" class="collega chat"${azApri(chatDi(b))}>${T.bot.openChat}</button>` : ''}</div></div>`
+  const testa = `<div class="bot-testa">${ritratto({ nome: b.nome, ico: chiaveIcona(b), bot: true, foto: b.foto, sua: suaDi(b), emoji: b.emoji ?? null, sbx: prove })}<div class="bot-chi"><div class="bot-riga"><span class="bot-nome" title="${e(b.nome)}">${e(b.nome)}</span><span class="stato ${k}">${segno(k)}${e(testo)}</span></div><p class="bot-cosa">${e(b.specialita)}</p>${tastiSandbox(prove, 'bot:' + b.id)}${chatDi(b) ? `<button type="button" class="collega chat"${azApri(chatDi(b))}>${T.bot.openChat}</button>` : ''}</div></div>`
   // La scheda personaggio: la sessione del bot come la vede il Motore (la sua casa è ~/.orca/bots/<nome>).
   const s = sessioneDi(q, b.nome)
   // Lo stato della sessione: quello del file di stato, se è fresco; altrimenti quello che dice Orca del bot.
@@ -1274,7 +1295,7 @@ function tabellaBot(b, ora, n, q, vista) {
 }
 
 const previstoHtml = (nome, n = 0) => `<article class="bot previsto" data-bot="${e(nome)}" tabindex="-1"><span class="tag">${nn(n)} ${T.bot.comingSoonTag}</span>
-    <div class="bot-testa">${ritratto({ nome, bot: true })}<div class="bot-chi"><div class="bot-riga"><span class="bot-nome taglia">${e(nome)}</span>${stato('previsto', T.stato.comingSoon)}</div></div></div>
+    <div class="bot-testa">${ritratto({ nome, bot: true })}<div class="bot-chi"><div class="bot-riga"><span class="bot-nome" title="${e(nome)}">${e(nome)}</span>${stato('previsto', T.stato.comingSoon)}</div></div></div>
     <div class="blocco muto">${T.bot.notBotYetLong}</div>
   </article>`
 
@@ -1346,7 +1367,7 @@ function scrivania(a, ora, n = 0, fotoBot = new Map(), q = null, prove = null) {
   return `<li><button type="button" class="scrivania carta c-${k} ${k}${viva ? ' viva' : ' ferma'}${a.statoVecchio ? ' stato-vecchio' : ''}"${apri({ percorso: a.cartella, terminale: a.terminale })}>
     <span class="tag">${nn(n)} ${e(tipo)}${a.ruolo ? ` · ${e(a.ruolo)}` : ''}</span>
     <span class="chi">${ritratto({ nome: a.nome, bot: a.bot, ...fotoBot.get(a.nome.toLowerCase()), ...cartDi(a), sbx: prove })}
-      <span class="nome taglia">${e(a.nome)}</span>
+      <span class="nome taglia" title="${e(a.nome)}">${e(a.nome)}</span>
       <span class="s taglia">${segno(k)} <span class="da">${e(da)}</span></span>
       ${fa ? `<span class="fa">${e(fa)}</span>` : ''}</span>
     ${q && q.fonti.motore.spento ? '' : statistiche(a, ora)}
@@ -1572,7 +1593,7 @@ function schedaAgente(a, stanza, dati) {
   const altro = [a.scheda && a.scheda !== a.nome ? T.ufficio.tab(a.scheda) : '', a.inSfondo ? T.ufficio.inBackground : '', !a.inOrca && !a.bot ? T.ufficio.outsideOrca : ''].filter(Boolean)
   const va = bersaglio.percorso || bersaglio.terminale ? `<button type="button" class="tasto"${azApri(bersaglio)}>${a.bot ? T.ufficio.openChat : a.terminale ? T.ufficio.openTerminal : T.ufficio.openInOrca} ›</button>` : `<span class="muto">${T.ufficio.noTab}</span>`
   return `<aside class="scheda-agente box c-${k}${SVEGLIO(a) ? ' acceso' : ''}" id="scheda-agente" aria-label="${e(a.nome)}"><span class="tag">${e(tipo)} · ${e(stanza)}</span><button type="button" class="chiudi" data-scegli="" data-k="scheda:chiudi" aria-label="${T.ufficio.closeCard}" title="${T.ufficio.close}">✕</button>
-    <div class="chi">${ritratto({ nome: a.nome, bot: a.bot, ...dati.fotoBot.get(a.nome.toLowerCase()), ...cartDi(a), sbx: a.sbx })}<div><div class="nome taglia">${e(a.nome)}</div><div class="s c-${k}">${segno(k)} ${e(dici(a.stato))}${secondi === null ? '' : T.tempo.forDur(durata(secondi))}${a.statoVecchio ? ` · ${T.fermo.notUpdated}` : ''}</div>${tastiSandbox(a.sbx, 'scheda')}${fa ? `<div class="fa">${e(fa)}</div>` : `<div class="fa muto">${T.ufficio.nothingToReport}</div>`}</div></div>
+    <div class="chi">${ritratto({ nome: a.nome, bot: a.bot, ...dati.fotoBot.get(a.nome.toLowerCase()), ...cartDi(a), sbx: a.sbx })}<div><div class="nome taglia" title="${e(a.nome)}">${e(a.nome)}</div><div class="s c-${k}">${segno(k)} ${e(dici(a.stato))}${secondi === null ? '' : T.tempo.forDur(durata(secondi))}${a.statoVecchio ? ` · ${T.fermo.notUpdated}` : ''}</div>${tastiSandbox(a.sbx, 'scheda')}${fa ? `<div class="fa">${e(fa)}</div>` : `<div class="fa muto">${T.ufficio.nothingToReport}</div>`}</div></div>
     ${statistiche(a, dati.ora)}${figli}${altro.length ? `<p class="meta">${altro.map((t) => `<span>${e(t)}</span>`).join('')}</p>` : ''}
     <p class="azioni">${va}</p></aside>`
 }

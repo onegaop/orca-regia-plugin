@@ -1,14 +1,14 @@
 {
   "manifestVersion": 2,
   "id": "regia",
-  "name": "Regia",
-  "version": "0.8.5",
+  "name": "Regia (onegaop fork)",
+  "version": "0.8.6",
   "description": "A control room for your Orca bots: what is waiting on you, the queue by priority, who is working on what, and how work flows between bots, workers and pull requests. Read-only, unless you pick a bot in the Queue's Send choices to menu: then a click on an option of a question sends your choice to that bot.",
   "author": {
     "name": "cryptosecco"
   },
   "license": "MIT",
-  "repository": "https://github.com/cryptosecco/orca-regia-plugin",
+  "repository": "https://github.com/onegaop/orca-regia-plugin",
   "icon": "assets/icon.png",
   "cover": {
     "path": "assets/overview-dark.webp",
@@ -59,6 +59,21 @@
   "pluginApi": 1,
   "main": "src/worker.ts",
   "contributes": {
+    "customEditors": [
+      {
+        "id": "regia-board",
+        "title": "Regia Dashboard",
+        "extensions": [".regia-board"],
+        "entry": "panel/index.html"
+      }
+    ],
+    "newFiles": [
+      {
+        "id": "regia-board",
+        "title": "New Regia Dashboard",
+        "extension": ".regia-board"
+      }
+    ],
     "panels": [
       {
         "id": "regia",

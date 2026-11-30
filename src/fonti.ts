@@ -83,7 +83,7 @@ export type Dipendenze = {
   vivo: (pid: number) => boolean
   adesso: () => number
   /** Lancia `orca <argomenti> --json` e restituisce il testo stampato. */
-  lancia: (eseguibile: string, argomenti: string[]) => Promise<string>
+  lancia: (eseguibile: string, argomenti: string[], timeout?: number) => Promise<string>
   /** Come `lancia`, ma scrive `ingresso` sullo standard input del comando. Solo per `scelta` e `sceltaChat`. */
   lanciaCon: (eseguibile: string, argomenti: string[], ingresso: string) => Promise<string>
   leggiFile: (percorso: string) => Promise<string>
@@ -117,9 +117,9 @@ export function dipendenzeVere(): Dipendenze {
       }
     },
     adesso: () => Date.now(),
-    lancia: (eseguibile, argomenti) =>
+    lancia: (eseguibile, argomenti, timeout = 10_000) =>
       new Promise((ok, no) => {
-        execFile(eseguibile, argomenti, { timeout: 10_000, maxBuffer: 16 * 1024 * 1024, windowsHide: true }, (errore, stdout) =>
+        execFile(eseguibile, argomenti, { timeout, killSignal: "SIGKILL", maxBuffer: 16 * 1024 * 1024, windowsHide: true }, (errore, stdout) =>
           errore ? no(errore) : ok(String(stdout))
         )
       }),
@@ -242,12 +242,12 @@ export const espandi = (percorso: string, casa: string): string =>
   percorso === '~' ? casa : percorso.startsWith('~/') ? casa + percorso.slice(1) : percorso
 
 /** Un comando, con il primo eseguibile che risponde. Restituisce `result`. */
-async function comando(dip: Dipendenze, eseguibili: string[], nome: NomeComando, bot?: string): Promise<any> {
+async function comando(dip: Dipendenze, eseguibili: string[], nome: NomeComando, bot?: string, timeout?: number): Promise<any> {
   const argomenti = argomentiDi(nome, bot)
   let ultimo: unknown = new Error('no orca executable found')
   for (const eseguibile of eseguibili) {
     try {
-      const dati = JSON.parse(await dip.lancia(eseguibile, argomenti))
+      const dati = JSON.parse(await dip.lancia(eseguibile, argomenti, timeout))
       if (!dati?.ok) throw new Error(String(dati?.error?.message ?? dati?.error?.code ?? 'response not ok'))
       return dati.result
     } catch (errore) {
@@ -257,47 +257,72 @@ async function comando(dip: Dipendenze, eseguibili: string[], nome: NomeComando,
   throw ultimo
 }
 
-/** Quello che si ricorda della CLI tra un giro e l'altro: l'eseguibile buono, gli ultimi dati, a che punto è la rotazione. */
-export type MemoriaCli = { buono: string | null; grezza: CliGrezza | null; turno: number }
-export const memoriaCli = (): MemoriaCli => ({ buono: null, grezza: null, turno: 0 })
+export const ROUND_MS = 12_000
+const RETRY_MS = 60_000
+const LIST_TTL_MS = 15_000
+const MIN_DETAIL_MS = 5_500
+const CONCURRENCY = 3
+const MAX_DETAILS = 24
 
-/**
- * Un giro sulla CLI, un comando dopo l'altro (mai in parallelo), a priorità:
- *  - sempre: `bot list`, gli item del bot `prioritario` (l'orchestratore: la coda), le schede con gli
- *    stati degli agenti, la posta (i flussi) e i worker di orchestrazione (gli agenti avviati dai bot);
- *  - a rotazione, `quanti` per giro: item, lavori e chat degli altri bot e le automazioni;
- *  - tutto insieme al primo giro, con `tutto`, e per un bot appena comparso (così arriva già intero).
- * Se `bot list` non risponde il giro fallisce e la memoria resta com'era; un altro comando che manca
- * lascia il dato di prima.
- */
-export async function leggiCliAGiri(dip: Dipendenze, percorsoOrca: string, mem: MemoriaCli, opzioni: { tutto?: boolean; prioritario?: string; tuttiGliItem?: boolean; quanti?: number } = {}): Promise<CliGrezza> {
-  const tutti = [...new Set([percorsoOrca.trim() && espandi(percorsoOrca.trim(), dip.casa), ORCA_APP, 'orca'].filter(Boolean))] as string[]
-  // Il primo comando sceglie l'eseguibile buono: gli altri non riprovano quelli che mancano.
-  const eseguibili = mem.buono && tutti.includes(mem.buono) ? [mem.buono, ...tutti.filter((e) => e !== mem.buono)] : tutti
-  let bots: any[] = []
-  let errore: unknown = new Error('no orca executable found')
-  let buono = ''
-  for (const e of eseguibili) {
-    try {
-      // Un bot una volta sola, per id: un server collegato che è lo stesso Orca ridà gli stessi bot.
-      bots = botUnici((await comando(dip, [e], 'bot'))?.bots ?? [])
-      buono = e
-      errore = null
-      break
-    } catch (x) {
-      errore = x
+export type MemoriaCli = {
+  buono: string | null
+  grezza: CliGrezza | null
+  turno: number
+  turnoCoda: number
+  fonte?: string
+  erroreLista?: string
+  quandoLista?: number
+  codaCompleta?: boolean
+  riprova: Map<string, number>
+}
+export const memoriaCli = (): MemoriaCli => ({ buono: null, grezza: null, turno: 0, turnoCoda: 0, riprova: new Map() })
+
+/** Core reads have priority. Details share the remaining budget and retain their last successful values. */
+export async function leggiCliAGiri(dip: Dipendenze, percorsoOrca: string, mem: MemoriaCli, opzioni: {
+  tutto?: boolean; prioritario?: string; tuttiGliItem?: boolean; quanti?: number
+  pubblica?: (dati: CliGrezza) => Promise<void>
+} = {}): Promise<CliGrezza> {
+  const fonte = percorsoOrca.trim()
+  if (mem.fonte !== fonte) Object.assign(mem, memoriaCli(), { fonte, erroreLista: undefined, quandoLista: undefined })
+  const scadenza = performance.now() + ROUND_MS
+  const rimane = () => Math.floor(scadenza - performance.now())
+  const leggi = (exe: string, nome: NomeComando, bot?: string) => {
+    const ms = rimane()
+    if (ms <= 0) throw new Error("CLI round deadline reached")
+    return comando(dip, [exe], nome, bot, Math.min(ms, 10_000))
+  }
+  const candidati = [...new Set([mem.buono, fonte && espandi(fonte, dip.casa), ORCA_APP, "orca"].filter(Boolean))] as string[]
+  let bots = mem.grezza?.bots ?? []
+  if (opzioni.tutto || dip.adesso() >= (mem.riprova.get("bot") ?? (mem.quandoLista === undefined ? 0 : mem.quandoLista + LIST_TTL_MS))) {
+    for (const e of candidati) {
+      try {
+        const lista = await leggi(e, "bot")
+        if (!Array.isArray(lista?.bots)) throw new Error("Invalid bot list")
+        bots = botUnici(lista.bots)
+        mem.buono = e
+        mem.erroreLista = undefined
+        mem.quandoLista = dip.adesso()
+        mem.riprova.delete("bot")
+        break
+      } catch (errore) {
+        mem.erroreLista = String((errore as Error)?.message ?? errore)
+        // A reachable executable that fails a query must not silently switch environments.
+        if ((errore as NodeJS.ErrnoException)?.code !== "ENOENT") break
+      }
     }
+    if (mem.erroreLista) mem.riprova.set("bot", dip.adesso() + RETRY_MS)
   }
-  if (errore) {
-    mem.buono = null
-    throw errore
-  }
-  mem.buono = buono
-
+  const buono = mem.buono
+  if (!buono) throw new Error(mem.erroreLista || "Orca CLI unavailable")
   const prova = async (nome: NomeComando, bot?: string) => {
+    const chiave = bot ? nome + ":" + bot : nome
+    if (rimane() <= 0 || (!opzioni.tutto && dip.adesso() < (mem.riprova.get(chiave) ?? 0))) return null
     try {
-      return await comando(dip, [buono], nome, bot)
+      const r = await leggi(buono, nome, bot)
+      mem.riprova.delete(chiave)
+      return r
     } catch {
+      mem.riprova.set(chiave, dip.adesso() + RETRY_MS)
       return null
     }
   }
@@ -309,8 +334,10 @@ export async function leggiCliAGiri(dip: Dipendenze, percorsoOrca: string, mem: 
   for (const id of ids) if (prima?.perBot[id]) perBot[id] = { ...prima.perBot[id] }
   const grezza: CliGrezza = { bots, perBot, schede: prima?.schede ?? [], automazioni: prima?.automazioni ?? [], posta: prima?.posta ?? [], operai: prima?.operai ?? [] }
   type Passo = () => Promise<void>
+  const letti = new Set<string>()
   const diBot = (id: string, cosa: 'item' | 'lavori' | 'chat'): Passo => async () => {
     const r = await prova(cosa, id)
+    if (cosa === "item" && r !== null) letti.add(id)
     perBot[id] = { ...perBot[id], ...(r === null && perBot[id]?.[cosa] !== undefined ? {} : { [cosa]: r }) }
   }
   const schede: Passo = async () => {
@@ -330,19 +357,42 @@ export async function leggiCliAGiri(dip: Dipendenze, percorsoOrca: string, mem: 
     if (r || !prima) grezza.automazioni = r?.automations ?? []
   }
   const prioritario = opzioni.prioritario && ids.includes(opzioni.prioritario) ? opzioni.prioritario : ''
-  const nuovi = ids.filter((id) => !perBot[id])
-  // Sempre: la coda, gli stati, i flussi. Un bot nuovo si legge subito tutto.
-  // Quando la coda è di tutti i bot (`tuttiGliItem`), gli item di ognuno sono la coda: si leggono a ogni giro.
-  const inCoda = (id: string): boolean => (opzioni.tuttiGliItem ? true : id === prioritario)
-  const subito: Passo[] = [...ids.filter((id) => inCoda(id) && !nuovi.includes(id)).map((id) => diBot(id, 'item')), ...nuovi.flatMap((id) => [diBot(id, 'item'), diBot(id, 'lavori'), diBot(id, 'chat')])]
-  const resto: Passo[] = [...ids.filter((id) => !nuovi.includes(id)).flatMap((id) => [...(inCoda(id) ? [] : [diBot(id, 'item')]), diBot(id, 'lavori'), diBot(id, 'chat')]), automazioni]
-  for (const passo of subito) await passo()
-  const quanti = tutto ? resto.length : Math.min(resto.length, Math.max(1, Math.floor(opzioni.quanti ?? 1)))
-  for (let i = 0; i < quanti; i++) await resto[(mem.turno + i) % resto.length]()
-  mem.turno = tutto ? 0 : (mem.turno + quanti) % Math.max(1, resto.length)
-  await schede()
-  await posta()
-  await operai()
+  const coda = ids.filter((id) => opzioni.tuttiGliItem || id === prioritario)
+  const inCoda = new Set(coda)
+  const resto = ids.flatMap((id) => [...(inCoda.has(id) ? [] : [diBot(id, "item")]), diBot(id, "lavori"), diBot(id, "chat")])
+  resto.push(automazioni)
+  const ruota = <T>(lista: T[], turno: number) => [...lista.slice(turno % lista.length), ...lista.slice(0, turno % lista.length)]
+  const quanti = tutto ? resto.length : Math.max(1, Math.floor(opzioni.quanti ?? 1))
+  const dettagli = ruota(resto, mem.turno).slice(0, Math.min(MAX_DETAILS, quanti))
+  const codaOrdinata = ruota(coda, mem.turnoCoda)
+  const nucleo = [schede, posta, operai]
+  const ulteriori: { passo: Passo; coda: boolean }[] = []
+  for (let i = 0, j = 0; i < codaOrdinata.length || j < dettagli.length;) {
+    for (let n = 0; n < 2 && i < codaOrdinata.length; n++) ulteriori.push({ passo: diBot(codaOrdinata[i++], "item"), coda: true })
+    if (j < dettagli.length) ulteriori.push({ passo: dettagli[j++], coda: false })
+  }
+  // Share one pool, interleaving queue and detail reads so both advance on slow connections.
+  const passi = [...nucleo, ...ulteriori.map(({ passo }) => passo)]
+  let prossimo = 0, pubblicazione: Promise<void> | undefined
+  mem.codaCompleta = false
+  await Promise.all(Array.from({ length: CONCURRENCY }, async () => {
+    while (prossimo < passi.length && rimane() >= (prossimo < nucleo.length ? 1 : MIN_DETAIL_MS)) {
+      const i = prossimo++
+      await passi[i]()
+      if (i < nucleo.length && !pubblicazione && opzioni.pubblica) {
+        const foto = { ...grezza, perBot: { ...perBot } }
+        pubblicazione = opzioni.pubblica(foto).catch(() => {
+          // Publishing an intermediate picture must not discard the completed reads.
+        })
+      }
+    }
+  }))
+  await pubblicazione
+  mem.codaCompleta = !mem.erroreLista && coda.length > 0 && coda.every((id) => letti.has(id))
+  const avviati = ulteriori.slice(0, Math.max(0, prossimo - nucleo.length))
+  const codeAvviate = avviati.filter((p) => p.coda).length
+  mem.turno = (mem.turno + avviati.length - codeAvviate) % resto.length
+  mem.turnoCoda = (mem.turnoCoda + codeAvviate) % Math.max(1, coda.length)
   mem.grezza = grezza
   return grezza
 }
@@ -350,7 +400,7 @@ export async function leggiCliAGiri(dip: Dipendenze, percorsoOrca: string, mem: 
 /** Quanti comandi ha la rotazione, con questi bot: serve a spartirli tra i giri. */
 export const comandiARotazione = (bot: number): number => Math.max(1, bot * 3 - 1 + 1)
 
-/** Un giro completo sulla CLI, senza memoria: tutti i comandi, uno dopo l'altro. */
+/** One bounded pass without a cache. */
 export const leggiCli = (dip: Dipendenze, percorsoOrca = ''): Promise<CliGrezza> => leggiCliAGiri(dip, percorsoOrca, memoriaCli(), { tutto: true })
 
 /** Il file di stato facoltativo. Senza un percorso non si legge niente: chi chiama non deve nemmeno arrivare qui. */

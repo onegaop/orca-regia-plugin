@@ -155,20 +155,6 @@ export function avvia(orca: OrcaWorkerApi, dip: Dipendenze = dipendenzeVere()): 
     ultimoGiro = adesso
     const imp = await leggiImpostazioni()
 
-    if (conCli) {
-      ultimoCli = adesso
-      try {
-        // La rotazione fa il giro completo nel tempo dell'impostazione: tra 10 e 300 secondi.
-        const quanti = Math.ceil((comandiARotazione(memoria.grezza?.bots.length ?? 0) * GIRO_CLI_MS) / (imp.secondi * 1000))
-        // La coda si legge a ogni giro: gli item del bot scelto, o di tutti quando non ne è scelto nessuno.
-        const orchestratore = quadro?.coda.presente && !quadro.coda.diTutti ? quadro.bot.find((b) => b.nome === quadro?.coda.bot)?.id : undefined
-        const grezza = await leggiCliAGiri(dip, imp.orca, memoria, { tutto, quanti, prioritario: orchestratore, tuttiGliItem: !imp.codaBot })
-        cli = { parte: normaCli(grezza, dip.casa), quando: adesso, errore: null }
-      } catch (e) {
-        cli = { ...cli, errore: messaggio(e) }
-      }
-    }
-
     // La rete di sicurezza delle foto: a ogni giro, quindi almeno ogni 4 secondi, si rilegge il bot.json
     // di ogni bot (è lui che comanda) e si riguardano misura e data della sua immagine.
     try {
@@ -192,12 +178,10 @@ export function avvia(orca: OrcaWorkerApi, dip: Dipendenze = dipendenzeVere()): 
     // Il file di stato è facoltativo: senza un percorso nelle impostazioni la fonte è spenta, e non si
     // cerca, non si legge e non si tiene d'occhio nessun file.
     const percorsoStato = imp.fileStato
+    let statoMotore: Awaited<ReturnType<typeof leggiMotore>> = undefined
     let motore: { parte: ReturnType<typeof normaMotore> | null; errore: string | null } = { parte: null, errore: null }
     if (percorsoStato) try {
-      const stato = await leggiMotore(dip, percorsoStato)
-      // Una sessione del Motore è di un bot se lavora nella sua casa: la casa viene dalla CLI o dal bot.json.
-      const bots = (cli.parte?.bot ?? []).map((b) => ({ nome: b.nome, casa: b.casa ?? fotoDi(foto, b)?.casa ?? null }))
-      motore = { parte: normaMotore(stato, bots, dip.casa), errore: null }
+      statoMotore = await leggiMotore(dip, percorsoStato)
     } catch (e) {
       motore = { parte: null, errore: messaggio(e) }
     }
@@ -214,26 +198,56 @@ export function avvia(orca: OrcaWorkerApi, dip: Dipendenze = dipendenzeVere()): 
       }
     }
 
-    const nuovo = componi({ adesso, cli, motore, motoreSpento: !percorsoStato, api: { workspaces }, botInArrivo: imp.botAttesi, foto, casa: dip.casa, opzioni: imp, fermo: !imp.animazioni, sandbox })
-    nuovo.invioScelte = destinoScelte(nuovo.bot, await caricaBotScelte())
-    nuovo.scelte = await scelteDel(nuovo, conCli && !cli.errore)
-    quadro = nuovo
-    if (!viva) return nuovo
-
-    // La barra di stato si tocca solo quando cambia; il pannello viene avvisato a ogni giro, così sa
-    // sempre quanto sono freschi i dati.
-    const voce = voceBarra(nuovo)
-    if (JSON.stringify(voce) !== barra) {
-      try {
-        await orca.host.call('statusBar.update', { id: VOCE, ...voce })
-        barra = JSON.stringify(voce)
+    async function pubblica(completa: boolean, intermedia = false): Promise<Quadro> {
+      if (statoMotore !== undefined) try {
+        const bots = (cli.parte?.bot ?? []).map((b) => ({ nome: b.nome, casa: b.casa ?? fotoDi(foto, b)?.casa ?? null }))
+        motore = { parte: normaMotore(statoMotore, bots, dip.casa), errore: null }
       } catch (e) {
-        orca.log('barra di stato: ' + messaggio(e))
+        motore = { parte: null, errore: messaggio(e) }
+      }
+      const nuovo = componi({ adesso: dip.adesso(), cli, motore, motoreSpento: !percorsoStato, api: { workspaces }, botInArrivo: imp.botAttesi, foto, casa: dip.casa, opzioni: imp, fermo: !imp.animazioni, sandbox })
+      nuovo.invioScelte = destinoScelte(nuovo.bot, await caricaBotScelte())
+      nuovo.scelte = await scelteDel(nuovo, completa)
+      quadro = nuovo
+      if (!viva) return nuovo
+
+      // La barra di stato si tocca solo quando cambia; il pannello viene avvisato a ogni giro, così sa
+      // sempre quanto sono freschi i dati.
+      const voce = voceBarra(nuovo)
+      if (JSON.stringify(voce) !== barra) {
+        try {
+          await orca.host.call('statusBar.update', { id: VOCE, ...voce })
+          barra = JSON.stringify(voce)
+        } catch (e) {
+          orca.log('barra di stato: ' + messaggio(e))
+        }
+      }
+      orca.panels.post('regia.cambiato', { quando: nuovo.quando })
+      if (!intermedia) await avvisa(nuovo, imp.avvisi)
+      return nuovo
+    }
+
+    if (conCli) {
+      ultimoCli = adesso
+      try {
+        const quanti = Math.ceil((comandiARotazione(memoria.grezza?.bots.length ?? 0) * GIRO_CLI_MS) / (imp.secondi * 1000))
+        const orchestratore = quadro?.coda.presente && !quadro.coda.diTutti ? quadro.bot.find((b) => b.nome === quadro?.coda.bot)?.id : undefined
+        const aggiornaCli = (dati: Parameters<typeof normaCli>[0]) => {
+          cli = { parte: normaCli(dati, dip.casa), quando: memoria.quandoLista ?? cli.quando, errore: memoria.erroreLista ?? null }
+        }
+        const grezza = await leggiCliAGiri(dip, imp.orca, memoria, {
+          tutto, quanti, prioritario: orchestratore, tuttiGliItem: !imp.codaBot,
+          pubblica: async (dati) => {
+            aggiornaCli(dati)
+            await pubblica(false, true).catch((e) => orca.log("quadro intermedio: " + messaggio(e)))
+          }
+        })
+        aggiornaCli(grezza)
+      } catch (e) {
+        cli = { ...cli, errore: messaggio(e) }
       }
     }
-    await avvisa(nuovo, imp.avvisi)
-    orca.panels.post('regia.cambiato', { quando: nuovo.quando })
-    return nuovo
+    return pubblica(conCli && !cli.errore && Boolean(memoria.codaCompleta))
   }
 
   async function avvisa(q: Quadro, attivi: boolean): Promise<void> {
@@ -395,7 +409,7 @@ export function avvia(orca: OrcaWorkerApi, dip: Dipendenze = dipendenzeVere()): 
         // Qualcuno ha chiesto un giro mentre questo girava: parte appena si può. Altrimenti il prossimo
         // è quello a tempo sulla CLI.
         if (daFare.cli || daFare.ancora) programma(DOPO_EVENTO_MS)
-        else programma(GIRO_CLI_MS - (dip.adesso() - ultimoCli), true)
+        else programma(Math.max(DOPO_EVENTO_MS, GIRO_CLI_MS - (dip.adesso() - ultimoCli)), true)
       })
     }
     return inCorso

@@ -3,7 +3,7 @@
 // optional state file, the settings, and what the worker reads and launches.
 import { afterEach, assert, mockHost, mountWorker, test } from 'orca/testing'
 import { BOTS, HOME, demoCli, demoHomes, demoSandbox, demoState } from '../demo/demo.mjs'
-import { COMANDI, leggiMascotta, leggiSandbox, type Dipendenze } from './fonti'
+import { COMANDI, leggiCliAGiri, leggiMascotta, leggiSandbox, memoriaCli, ROUND_MS, type Dipendenze } from './fonti'
 import { componi, componiCoda, leggiTitolo, normaCli, normaMotore, normaSandbox, orchestratoreTra, ordinaProgetti, proveFinite, testoAvviso, voceBarra } from './norma'
 import { impostazioniDa, NEUTRE, NOME, type Opzioni } from './opzioni'
 import { avvia, deactivate } from './worker'
@@ -238,6 +238,102 @@ async function monta(f: Finte, settings: Record<string, unknown> = {}, storage: 
   attivo = worker
   return { host, worker }
 }
+
+test("long CJK and unbroken Latin names stay in bounded SVG viewports at narrow and wide sizes", async () => {
+  const { diagramma, panoramica, spezza } = await import("../panel/viste.js")
+  const q = quadro()
+  const nomi = ["跨团队产品监控任务状态看板".repeat(4), "LongUnbrokenName".repeat(6)]
+  q.bot[0].nome = nomi[0]
+  q.bot[1].nome = nomi[1]
+  assert.deepEqual(spezza("中文长名称继续", 8), ["中文长名", "称继续"])
+  assert.equal(spezza("👩‍💻👩‍💻👩‍💻👩‍💻👩‍💻", 4).at(-1), "👩‍💻…")
+  const svg = diagramma(q, NOW)
+  for (const nome of nomi) {
+    assert.equal(svg.split(`<title>${nome}</title>`).length - 1, 2)
+    assert.ok(panoramica(q, NOW).includes(`title="${nome}"`))
+  }
+  for (const variante of svg.matchAll(/<svg class="(stretto|largo)"[\s\S]*?(?=<svg class="largo"|<\/figure>)/g)) {
+    assert.ok(variante[0].includes(`overflow="hidden"><text class="nome`))
+    assert.ok(variante[0].includes(`class="arco`))
+  }
+})
+
+test("16 bots: fast data publishes while a query waits 10s and permanent faults back off", { timeout: 15_000 }, async () => {
+  const f = finte()
+  const bots = Array.from({ length: 16 }, (_, i) => ({
+    id: `a0000000-0000-4000-8000-${String(i).padStart(12, "0")}`, name: `bot-${i}`
+  }))
+  const lento = bots[0].id, guasto = bots[1].id
+  let attivi = 0, massimo = 0, guasti = 0, scaduto = false, pubblicato = false
+  f.dip.lancia = async (_exe, args, timeout = 10_000) => {
+    const [gruppo, azione, lista] = args
+    if (gruppo === "bot" && azione === "list") return JSON.stringify({ ok: true, result: { bots } })
+    attivi++
+    massimo = Math.max(massimo, attivi)
+    try {
+      await new Promise<void>((done) => setImmediate(done))
+      if (lista === "list" && azione === "item" && args.includes(lento) && !scaduto) {
+        await new Promise((done) => setTimeout(done, timeout))
+        scaduto = true
+        throw new Error("CLI query timed out")
+      }
+      if (lista === "list" && azione === "item" && args.includes(guasto)) {
+        guasti++
+        throw new Error("unavailable permanently")
+      }
+      return JSON.stringify({ ok: true, result: { items: [], worktrees: [{ id: "fast" }] } })
+    } finally {
+      attivi--
+    }
+  }
+  const mem = memoriaCli()
+  const inizio = performance.now()
+  const dati = await leggiCliAGiri(f.dip, "", mem, {
+    tutto: true, tuttiGliItem: true,
+    pubblica: async (foto) => {
+      assert.equal(foto.bots.length, 16)
+      assert.equal(foto.schede[0].id, "fast")
+      assert.equal(scaduto, false)
+      assert.ok(performance.now() - inizio < 1000)
+      pubblicato = true
+    }
+  })
+  assert.ok(pubblicato && scaduto)
+  assert.ok(performance.now() - inizio >= 9_900 && performance.now() - inizio < ROUND_MS + 500)
+  assert.equal(massimo, 3)
+  assert.equal(Object.values(dati.perBot).filter((d) => d.item !== null && d.item !== undefined).length, 14)
+  assert.equal(mem.codaCompleta, false)
+  await leggiCliAGiri(f.dip, "", mem, { tuttiGliItem: true })
+  assert.equal(guasti, 1)
+})
+
+test("paired bot list failure retains cache and the visible fault until recovery", async () => {
+  const f = finte()
+  const lancia = f.dip.lancia
+  let ora = NOW, giu = false, tentativi = 0
+  f.dip.adesso = () => ora
+  f.dip.lancia = async (exe, args, timeout) => {
+    if (args[0] === "bot" && args[1] === "list") {
+      tentativi++
+      if (giu) throw new Error("paired server unavailable")
+    }
+    return lancia(exe, args, timeout)
+  }
+  const { worker } = await monta(f)
+  const prima = await worker.request("regia.aggiorna")
+  giu = true
+  ora += 16_000
+  const vecchia = await worker.request("regia.aggiorna")
+  assert.deepEqual(vecchia.bot.map((b: any) => b.id), prima.bot.map((b: any) => b.id))
+  assert.equal(vecchia.fonti.cli.ok, false)
+  assert.equal(vecchia.fonti.cli.quando, NOW)
+  assert.match(vecchia.fonti.cli.errore, /paired server unavailable/)
+  giu = false
+  const ripresa = await worker.request("regia.aggiorna")
+  assert.equal(ripresa.fonti.cli.ok, true)
+  assert.equal(ripresa.fonti.cli.quando, ora)
+  assert.equal(tentativi, 3)
+})
 
 test('worker, nothing configured: a full picture, no state file looked for, read-only commands only', async () => {
   const f = finte()
@@ -621,7 +717,7 @@ const DODICI = { item: `${ATLAS}:demo-12`, evento: 'ev-12', q: 0, o: 1 }
 /** The «Send choices to» menu set to a bot, as the plugin's storage keeps it. */
 const scelto = (b: { id: string; name: string }) => ({ 'scelte.bot': { id: b.id, nome: b.name } })
 
-test('the manifest adds nothing to what 0.8.4 contributed: same capabilities, execution, settings, commands, panels, events', async () => {
+test('the dashboard tab adds no capabilities and reuses the panel entry', async () => {
   // The bot that receives choices is picked in the panel and kept in the plugin's storage, not in a setting:
   // a new setting would count as more access, and Orca would ask everyone to approve the update again.
   const { readFileSync } = await import('node:fs')
@@ -629,7 +725,9 @@ test('the manifest adds nothing to what 0.8.4 contributed: same capabilities, ex
   assert.equal(m.execution, 'trusted-worker')
   assert.deepEqual(m.capabilities.map((c: { kind: string }) => c.kind).sort(), ['agent:read', 'notifications:show', 'settings:own', 'storage:own', 'workspace:read', 'workspace:write'])
   assert.deepEqual(m.contributes.settings.map((x: { key: string }) => x.key), ['queueBot', 'titleFormat', 'laneOrder', 'animations', 'notifications', 'refreshSeconds', 'expectedBots', 'stateFile', 'orcaCli'])
-  assert.deepEqual(Object.keys(m.contributes).sort(), ['commands', 'events', 'panels', 'settings', 'statusBarItems'])
+  assert.deepEqual(Object.keys(m.contributes).sort(), ['commands', 'customEditors', 'events', 'newFiles', 'panels', 'settings', 'statusBarItems'])
+  assert.equal(m.contributes.customEditors[0].entry, m.contributes.panels[0].entry)
+  assert.deepEqual(m.contributes.customEditors[0].extensions, [m.contributes.newFiles[0].extension])
 })
 
 test('choices, no bot picked: a click sends nothing; the panel copies the answer and opens the chat', async () => {
