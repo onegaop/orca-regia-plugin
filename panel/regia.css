@@ -106,6 +106,7 @@ html.light .marchio.m-grok img { filter: invert(1); }
 .marchio svg .vuoto { fill: none; stroke: currentColor; stroke-width: 1.4; }
 .marchio .nome-m { display: none; }
 .marchio.neutro .nome-m, .marchio.rotta .nome-m { display: inline; }
+.marchio.neutro.solo .nome-m { display: none; }
 .marchio.rotta img { display: none; }
 .marchio.vivo img, .marchio.vivo svg, .marchio.vivo .segno-m { animation: respiro 2.6s ease-in-out infinite; }
 @keyframes respiro { 0%, 100% { transform: scale(1); opacity: 0.84; } 50% { transform: scale(1.14); opacity: 1; } }
@@ -129,6 +130,8 @@ html.light .pfp .cart .marchio.m-grok img { filter: invert(1); }
 .fonte .segno { color: var(--verde); }
 .fonte.guasto { border: 1px solid var(--rosso); color: var(--testo); padding: 4px 9px; background: var(--guasto-f); }
 .fonte.guasto .segno { color: var(--rosso); }
+.fonte.avviso { border: 1px solid var(--ambra); color: var(--testo); padding: 4px 9px; background: var(--avviso-f); }
+.fonte.avviso .segno { color: var(--ambra); }
 /* Il file di stato è fermo: una fascia rossa in testa al pannello, in tutte le viste, che resta su mentre si scorre.
    Rosso perché è uno stato (un guasto), non un'azione. Niente animazioni: deve solo essere lì. */
 .motore-fermo { display: grid; gap: 3px; border: 1px solid var(--rosso); border-left-width: 4px; background: var(--guasto-f); color: var(--testo); padding: 8px 11px; font-size: 12px; line-height: 1.4; min-width: 0; }
@@ -416,6 +419,7 @@ h2 small.num { margin-left: auto; color: var(--testo); font-weight: 600; font-si
 /* Il menu «Send choices to» sotto «Decide now»: come il filtro dei progetti; acceso (menta) quando c'è un bot. */
 .invio-scelte { margin-top: 10px; font-size: 11px; min-width: 0; }
 .invio-scelte .scegli { max-width: 100%; }
+.server-abbinati p { margin-top: 4px; }
 .dec-piede { display: flex; justify-content: space-between; align-items: baseline; gap: 10px; font-size: 11px; padding: 8px 12px 10px; }
 .dec-piede .va { margin-left: auto; color: var(--menta2); }
 .dec-piede .va:hover { color: var(--menta); }
@@ -967,3 +971,68 @@ html.light .scheda-prova.acceso { box-shadow: 0 0 0 1px var(--menta) inset, 0 -8
 html.fermo * { animation: none !important; transition: none !important; }
 html.fermo .luce { display: none; } html.fermo .mosso .arco { opacity: 1; } html.fermo .mosso .capo { display: inline; }
 html.fermo .carta:hover { transform: none; }
+
+/* ---------- La finestra di contesto ----------
+   Tre posti, gli stessi colori: sotto il 60% menta, dal 60 ambra, dall'80 rosso.
+   1. Il bordo della foto è il contatore: la traccia spenta tutto intorno e, sopra, la parte piena, che
+      parte dall'angolo in basso a sinistra e gira in senso orario. Il cartellino resta sopra il bordo.
+      Senza il dato (`con-ctx` non c'è) il bordo è quello di sempre. La foto resta quadrata.
+   2. Nel tabellone, una riga con «context ≥80%» e «60-80%», solo quando qualcuno c'è.
+   3. La vista Context: una riga a testa, con la barra e le due tacche fisse.
+   Niente di questo c'è se il file di stato non porta il contesto di nessuno. */
+.k-ok { --k: var(--menta); } .k-ambra { --k: var(--ambra); } .k-rosso { --k: var(--rosso); }
+.pfp { --bw: 1.5px; } .chi-r .pfp, .fin .pfp { --bw: 1px; }
+.pfp.con-ctx { border-color: var(--riga); }
+.pfp .bordo { position: absolute; top: calc(var(--bw) / -2); left: calc(var(--bw) / -2); width: calc(100% + var(--bw)); height: calc(100% + var(--bw)); overflow: visible; pointer-events: none; fill: none; stroke: var(--k); stroke-width: var(--bw); stroke-linecap: square; stroke-linejoin: miter; }
+.pfp .bordo.vecchio, .avatar .metro.vecchio { opacity: 0.5; }
+.pct-ctx { display: block; font-size: 10.5px; line-height: 1.3; color: var(--k); }
+.pct-ctx b { font-weight: 600; }
+.pct-ctx.vecchio { opacity: 0.6; }
+.carta .chi .pfp.con-ctx { grid-row: 1 / span 4; }
+/* Nella mappa: la traccia e la parte piena stanno sopra l'anello, che tiene il suo alone del colore di stato. */
+.avatar .traccia { fill: none; stroke: var(--riga); stroke-width: 1.5; }
+.avatar .metro { fill: none; stroke: var(--k); stroke-width: 1.5; stroke-linecap: square; stroke-linejoin: miter; }
+.avatar.viva .traccia, .avatar.viva .metro { stroke-width: 2; }
+.avatar.quieta .traccia, .avatar.quieta .metro { stroke-width: 1; }
+.avatar:hover .traccia, .avatar.scelto .traccia { stroke: var(--testo); stroke-width: 2; }
+.avatar:hover .metro, .avatar.scelto .metro { stroke-width: 2; }
+.avatar .pct { font: 600 7.5px var(--mono); fill: var(--k); font-variant-numeric: tabular-nums; }
+.avatar .pct.vecchio { opacity: 0.6; }
+/* Tabellone */
+.tab-ctx { display: flex; align-items: stretch; gap: 4px; margin-top: 4px; padding-top: 4px; border-top: 1px dotted var(--riga2); white-space: nowrap; }
+.tab-n.ctx { border-color: color-mix(in srgb, var(--c) 60%, transparent); color: var(--testo); }
+.tab-n.ctx[aria-expanded="true"], .tab-n.ctx:hover { border-color: var(--c); }
+.tab-ctx .collega { margin-left: auto; align-self: center; font-size: 11px; }
+.chi-r.ctx-r { grid-template-areas: "f n d"; }
+.chi-r.ctx-r .chi-dove b { color: var(--k); font-weight: 700; font-size: 11.5px; }
+.chi-r i.vuoto, .fin i.vuoto { display: block; flex: none; width: 18px; height: 18px; border: 1px solid var(--riga); background: var(--pan2); }
+.chi-r i.vuoto { grid-area: f; width: 26px; height: 26px; border-color: var(--k, var(--riga)); }
+/* Vista Context */
+.finestre { border: 1px solid var(--riga); }
+.finestre li + li { border-top: 1px solid var(--riga2); }
+.fin { display: grid; grid-template-columns: 18px minmax(0, 1fr) minmax(70px, 42%) 4.5ch; grid-template-areas: "f n b p" "f s s s"; gap: 0 9px; align-items: center; width: 100%; padding: 6px 9px; text-align: left; color: var(--tenue); min-width: 0; }
+.fin > .pfp, .fin > i.vuoto { grid-area: f; } .fin-n { grid-area: n; } .fin-s { grid-area: s; } .fin > .barra-f, .fin-vuota { grid-area: b; } .fin-p { grid-area: p; }
+button.fin:hover { background: var(--pan2); }
+.fin .pfp { --lato: 18px; }
+.fin-n { color: var(--testo); font-weight: 600; }
+.fin-p { text-align: right; color: var(--k); font-weight: 700; }
+.fin.k-ok .fin-p { color: var(--testo); font-weight: 600; }
+.fin-s { font-size: 10.5px; }
+.fin.in-ciclo .fin-s { color: var(--testo2); }
+.fin.vecchio .barra-f, .fin.vecchio .fin-p { opacity: 0.55; }
+.barra-f { display: block; width: 100%; height: 12px; overflow: visible; }
+.barra-f .fondo { fill: var(--riga2); }
+.barra-f .pieno { fill: var(--k); }
+.barra-f .tacca { fill: none; stroke: var(--tenue); stroke-width: 1; }
+.fin.senza .fin-p, .fin.senza .fin-n { color: var(--spento); font-weight: 400; }
+.fin.senza .fin-s { color: var(--spento); }
+.fin-vuota { height: 0; border-top: 1px dashed var(--riga2); }
+/* Nel pannello largo tutto su una riga, come una tabella: foto, nome, barra, numero, stato. */
+@container app (min-width: 620px) {
+  .fin { grid-template-columns: 18px 15em minmax(120px, 1fr) 4.5ch 17em; grid-template-areas: "f n b p s"; gap: 0 12px; }
+}
+/* Il diagramma della Overview: lo stesso contatore sulla foto di ogni bot, col numero accanto. */
+.nodo .ctx-n .traccia { fill: none; stroke: var(--riga); stroke-width: 1.5; }
+.nodo .ctx-n .metro { fill: none; stroke: var(--k); stroke-width: 2; stroke-linecap: square; stroke-linejoin: miter; }
+.nodo .ctx-n .pct { font: 600 8.5px var(--mono); fill: var(--k); font-variant-numeric: tabular-nums; }
+.nodo .ctx-n.vecchio { opacity: 0.55; }

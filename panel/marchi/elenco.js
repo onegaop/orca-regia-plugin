@@ -14,3 +14,6 @@ export const MARCHI = {
   // Grok CLI has no mascot: the mark its start screen draws in braille characters, dot by dot.
   grok: { nome: 'Grok CLI', cosa: 'the Grok CLI mark', file: 'grok-cli.svg' }
 }
+
+// The names of the vendors' own CLIs, written in plain text next to a neutral shape when an agent is known to run one.
+export const NOMI_CLI = { claude: 'Claude Code', openai: 'Codex', grok: 'Grok CLI', gemini: 'Gemini CLI' }

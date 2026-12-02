@@ -3,11 +3,12 @@
 // To add a language, provide another object with the same keys (strings, or functions that return
 // strings when the text holds values) and pick it where `T` is imported.
 // Plural pairs are `[one, many]`, used as `plurale(n, ...T.n.agent)`.
+import { EDIZIONE } from './edizione.js'
 
 // The hover box marks the line that says what a click does with this prefix (regia.js styles it).
 const CLICK = 'click: '
 
-export const T = {
+const TESTI = {
   click: CLICK,
   openInOrca: 'Open in Orca',
   who: 'Who hands work to whom',
@@ -72,8 +73,11 @@ export const T = {
 
   // Header: silent while everything arrives; a line shows only when a source is down.
   fonti: {
+    // A paired server picked in the «Paired servers» menu that is not answering.
+    serverSilent: (server) => `Server ${server} is not answering: what it holds is the last data read`,
     botsCliStale: (ago) => `Bots: the CLI is not answering, data from ${ago}`,
     botsCliDown: 'Bots: the Orca CLI is not answering',
+    botsPartial: (ago, secondi) => `Bots: the last full list, read ${ago}. Orca's bot list, which also asks the paired servers, did not answer in ${secondi} s`,
     botsCliOnlyState: 'Bots: the CLI is not answering, only what the state file knows',
     notUpdating: (ago) => `Not updating: last data from ${ago}`
   },
@@ -325,6 +329,19 @@ export const T = {
   },
 
   // Due dates, in words.
+  // The «Paired servers» menu at the bottom of the Overview.
+  server: {
+    label: 'Paired servers',
+    none: 'off',
+    every: 'every one',
+    gone: (name) => `${name} (not found)`,
+    old: 'not updated',
+    lastRead: (name) => `Server ${name} is not answering: this is the last data read from it`,
+    off: 'Off: only this computer is read. A bot that lives on a paired server shows with nothing about it.',
+    on: 'The bots of the servers picked are read from them, and what you click about one goes to its server.',
+    hint: 'Which paired Orca servers to read next to this computer. Nothing is sent to any bot.',
+    failed: (reason) => `The paired servers did not change: ${reason}`
+  },
   scad: {
     due: (x) => `Due: ${x}`,
     overdueSince: (hm) => `overdue since ${hm}`,
@@ -511,6 +528,49 @@ export const T = {
     runsAria: 'Sandbox runs'
   },
 
+  // The context windows: the ring on the pictures, the two numbers in the scoreboard, the Context view. None of this
+  // shows unless the optional state file carries the context of at least one agent.
+  contesto: {
+    tab: 'Context',
+    used: 'Context used',
+    stopped: ' (not updated: the state file has stopped)',
+    hover: (n, of) => `context ${n}%${of ? ` of ${of}` : ''}`,
+    window: ['window', 'windows'],
+    windowIs: ['context window is', 'context windows are'],
+    badge80: 'context ≥80%',
+    badge60: '60-80%',
+    over80: (x) => `${x} at 80% or more`,
+    over60: (x) => `${x} between 60% and 80%`,
+    link: 'Context ›',
+    seeIn: (x) => `${x}: see it in Context`,
+    showIn: 'show in Context ›',
+    more: (n) => `and ${n} more in Context`,
+    since: (stato, parola, d) => `${parola} for ${d}`,
+    why: {
+      noFile: 'no state file is set',
+      stopped: 'the state file has stopped',
+      notYet: 'no context in the file',
+      unknown: 'no context in the file',
+      noSession: 'no open session'
+    },
+    stoppedSince: (hm) => `State file stopped: not updated since ${hm}`,
+    clickChat: CLICK + 'its chat',
+    clickTerminal: CLICK + 'its terminal',
+    noDataHover: (perche) => `No context data: ${perche}. Nothing is made up.`,
+    noDataAria: 'no data',
+    title: 'Context windows',
+    needFile: 'How full a context window is comes from the optional state file, and none is set.',
+    none: 'No session with a context reading right now.',
+    noneStopped: 'Context comes from the state file, which is not being updated right now.',
+    atLeast60: (x) => `${x} at 60% or more.`,
+    nobody60: 'Nobody is at 60% yet.',
+    legend: 'Fullest first; the two marks are 60% and 80%.',
+    noData: 'No data',
+    // `officeNote` follows the Office's «how to read this» when there is a ring to read.
+    officeNote: ' The frame around a face is the same context meter: it fills clockwise from the bottom-left corner, green below 60%, amber from 60%, red from 80%, with the number under the name; with no data the frame stays plain.',
+    how: () => 'Bots and agents together, fullest context window first. The bar is the context used out of the model window, with two fixed marks at 60% and 80%; the last column is what the session is doing and for how long. Both numbers come from the optional state file, as whoever writes it measured them: a session without them is listed at the bottom with a dash, never with a made-up number. Clicking a row opens that chat or terminal.'
+  },
+
   // Messages of the glue (regia.js).
   pannello: {
     workerDown: (motivo) => `The plugin’s worker is not answering (${motivo}). Try Refresh.`,
@@ -520,6 +580,10 @@ export const T = {
     cannotOpen: 'Cannot open it in Orca.',
     questionChanged: 'This question has just changed: nothing was sent. Look at the card again.',
     workerSlow: 'the worker took too long. Check the chat before trying again: the choice may have reached it.',
-    workerNoAnswer: (codice) => `the worker did not answer (${codice}).`
+    workerNoAnswer: (codice) => `the worker did not answer (${codice}). Check the chat before trying again: the choice may have reached it.`
   }
 }
+
+/** The table, with the words of edizione.js over it: only the keys named there change. */
+const sopra = (base, suoi) => (suoi === undefined ? base : typeof base === 'object' && base !== null && !Array.isArray(base) ? Object.fromEntries(Object.entries(base).map(([k, v]) => [k, sopra(v, suoi[k])])) : suoi)
+export const T = sopra(TESTI, EDIZIONE.testi)

@@ -16,6 +16,8 @@ export type Scheda = {
   progetto: string
   nome: string
   percorso: string
+  /** Il server abbinato su cui sta la scheda, per come lo si chiede (`--environment`). Senza: questo computer. */
+  server?: string
   tipo: 'worktree' | 'cartella'
   ramo: string
   stato: string
@@ -37,8 +39,18 @@ export type Quesito = {
   multi: boolean
 }
 
-/** Una scelta mandata con un clic al bot scelto nel menu «Send choices to»: quale opzione, e quando. */
-export type SceltaInviata = { o: number; quando: number }
+/** Una scelta mandata con un clic al bot scelto nel menu «Send choices to»: quale opzione, e quando; `server`: l'item è di quel server abbinato. */
+export type SceltaInviata = { o: number; quando: number; server?: string }
+
+/**
+ * Il server abbinato su cui vive un bot. `via`: come lo si chiede (`--environment`); null: Orca lo nomina in un modo che
+ * non entra in un comando. `vecchio`: il server è acceso nel menu ma non risponde, e quello che si vede è l'ultimo letto.
+ */
+export type ServerDiBot = { nome: string; via: string | null; vecchio?: boolean }
+/** Un server abbinato che Orca nomina, per il pannello: `letto`: acceso nel menu «Paired servers»; `ok`: ha risposto all'ultimo giro. */
+export type ServerNelQuadro = { via: string; nome: string; letto: boolean; ok: boolean }
+/** La scelta del menu «Paired servers», com'è nello storage del plugin: `*` (tutti) o un server. Senza: spento. */
+export type ServerScelto = { via: string; nome: string }
 
 /** Cosa chiede il pannello al worker quando si preme un'opzione: solo la voce, l'evento della domanda e due numeri. */
 export type RichiestaScelta = { item: string; evento: string; q: number; o: number }
@@ -116,6 +128,8 @@ export type Bot = {
   automazioni: Quadro['automazioni']
   /** Riconosciuto solo dal Motore, perché la CLI non risponde: niente item né worker. */
   soloMotore?: boolean
+  /** Vive su un server abbinato: quello che lo riguarda si legge e si manda lì, o non si manda. Senza: questo computer. */
+  server?: ServerDiBot
 }
 
 /**
@@ -176,6 +190,8 @@ export type Agente = {
   vecchio?: number
   /** Anche lo stato è l'ultimo del file di stato: nessun'altra fonte vede questo agente (non ha un terminale di Orca). */
   statoVecchio?: boolean
+  /** La chat è stata letta da quel server abbinato. Senza: questo computer. */
+  server?: string
 }
 
 export type Progetto = { nome: string; schede: string[]; agenti: Agente[] }
@@ -191,7 +207,7 @@ export type Messaggio = {
 }
 
 /** Dove porta un clic: una cartella di lavoro e, se c'è, il terminale dell'agente. */
-export type Bersaglio = { percorso: string | null; terminale: string | null }
+export type Bersaglio = { percorso: string | null; terminale: string | null; server?: string }
 
 export type Attesa = {
   /** Stabile finché la stessa cosa aspetta: serve a non ripetere l'avviso. */
@@ -237,6 +253,8 @@ export type VoceCoda = {
   oggi: boolean
   /** Il bot che ha questo item: è nella sua chat che si risponde. */
   bot: string
+  /** Il server abbinato di quel bot, e quindi dell'item. Senza: questo computer. */
+  server?: ServerDiBot
 }
 
 export type Coda = {
@@ -260,7 +278,11 @@ export type Coda = {
 }
 
 export type Fonti = {
-  cli: { ok: boolean; quando: number | null; errore: string | null }
+  /**
+   * `parziale`: la CLI risponde, ma `bot list` no: i bot sono quelli dell'ultima lista intera, arrivata a `da`, e i server collegati possono essere cambiati.
+   * `server`: i server abbinati che Orca nomina, quali si leggono e se rispondono. Senza server abbinati non c'è.
+   */
+  cli: { ok: boolean; quando: number | null; errore: string | null; parziale?: { secondi: number; da: number }; server?: ServerNelQuadro[] }
   /**
    * `spento`: il file di stato facoltativo non è stato chiesto. Non è un guasto, e non si legge niente.
    * `ok`: il file è stato aggiornato da meno di un minuto. `ultimi`: è fermo, e nel quadro ci sono i suoi
@@ -334,6 +356,8 @@ export type Quadro = {
    * niente, copia la risposta e apre la chat.
    */
   invioScelte?: { bot: string; id: string } | { manca: string } | null
+  /** La scelta del menu «Paired servers». Senza: spento, e si legge solo questo computer. */
+  serverScelto?: ServerScelto
   fonti: Fonti
   conteggi: { agenti: number; lavoro: number; aspettano: number; errori: number; incroci: number }
   /** Tutto quello che aspetta una risposta, anche fuori dalla coda: serve agli avvisi. */

@@ -246,6 +246,19 @@ export function demoState(now = Date.now(), age = 2000) {
 }
 
 /**
+ * The same invented state file, with the sessions of four bots and of one agent the file knows nothing about, and
+ * context windows from nearly empty to nearly full: for the Context view.
+ */
+export function demoContext(now = Date.now(), age = 2000) {
+  const s = demoState(now, age)
+  const agent = s.progetti[0].agenti[0]
+  const bot = (home, pct, altro = {}) => ({ ...agent, nome: home, terminaleOrca: null, cartella: `${HOME}/.orca/bots/${home}`, dettaglio: '', contesto: pct * 10_000, subAgentiAttivi: [], subAgentiConclusi: 0, ...altro })
+  s.progetti.push({ nome: 'Bots', schede: [], agenti: [bot('atlas', 72, { fermoDaSecondi: 45 }), bot('echo', 34, { stato: 'fermo', fermoDaSecondi: 1500 }), bot('pixel', 88, { stato: 'fermo', fermoDaSecondi: 5400 }), bot('nova', 12, { fermoDaSecondi: 20 })] })
+  s.progetti[1].agenti.push({ ...agent, nome: 'Changelog check', tipo: 'agente codex', modello: 'codex', sforzo: '', contesto: null, finestra: null, terminaleOrca: null, cartella: `${HOME}/code/field-notes`, dettaglio: 'Comparing tags', fermoDaSecondi: 130, subAgentiAttivi: [], subAgentiConclusi: 0 })
+  return s
+}
+
+/**
  * An invented audit sandbox (the status files a sandbox tool keeps in `~/orca/sandbox/attive/` while a
  * run goes, and the log it writes when the run ends). `attive`: what the worker would read, as
  * `{ nome, testo }`. `finita`: a run that ended a few minutes ago, with its `registro` text.

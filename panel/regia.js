@@ -3,7 +3,7 @@ import { T } from './testi.js'
 
 import { avatar, disattivaAzioni, snapshot } from "./board.js"
 const $ = (id) => document.getElementById(id)
-const VISTE = { panoramica: V.panoramica, coda: V.coda, flussi: V.flussi, ufficio: V.ufficio, incroci: V.incroci }
+const VISTE = { panoramica: V.panoramica, coda: V.coda, flussi: V.flussi, ufficio: V.ufficio, contesto: V.contesto, incroci: V.incroci }
 
 // Fermo: lo chiede il sistema («riduci movimento») oppure l'impostazione «Animations: off» del plugin, che
 // arriva col quadro e mette la classe `fermo` sulla pagina (il CSS ferma tutto anche lì).
@@ -110,10 +110,16 @@ document.addEventListener('error', (evento) => {
 function disegna() {
   if (!quadro) return
   const ora = Date.now()
+  // Se il file di stato è stato tolto, una vista che non ha più la sua scheda torna alla Overview. Se per un giro non si
+  // legge, o non porta più il dato di nessuno, no: la vista resta e dice perché, e torna com'era quando torna lui.
+  const schede = V.schede(quadro)
+  if (quadro.fonti.motore.spento && !schede.some(([id]) => id === vista)) vista = 'panoramica'
+  // Intanto la sua scheda resta, al suo posto: se no nessuna è selezionata, e Overlaps scivola dove stava Context.
+  if (vista === 'contesto' && !schede.some(([id]) => id === vista)) schede.splice(4, 0, ['contesto', T.contesto.tab, 0, ''])
   metti($('fonti'), V.fonti(quadro, ora), 'fonti')
   metti(
     $('schede'),
-    V.schede(quadro)
+    schede
       .map(([id, nome, n, tono]) => `<button role="tab" type="button" data-vista="${id}" class="${tono ? 'amb' : ''}" aria-selected="${id === vista}">${nome}<span class="conta">${n}</span></button>`)
       .join('<span class="p" aria-hidden="true">·</span>'),
     'schede'

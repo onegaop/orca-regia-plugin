@@ -3,10 +3,11 @@
 // optional state file, the settings, and what the worker reads and launches.
 import { afterEach, assert, mockHost, mountWorker, test } from 'orca/testing'
 import { createHash, randomBytes } from 'node:crypto'
+import { readFileSync } from 'node:fs'
 import { BOTS, HOME, demoCli, demoHomes, demoSandbox, demoState } from '../demo/demo.mjs'
 import { creaBoard } from './board'
-import { COMANDI, dipendenzeVere, leggiCliAGiri, leggiMascotta, leggiSandbox, memoriaCli, ROUND_MS, type Dipendenze } from './fonti'
-import { componi, componiCoda, leggiTitolo, normaCli, normaMotore, normaSandbox, orchestratoreTra, ordinaProgetti, proveFinite, testoAvviso, voceBarra } from './norma'
+import { argomentiDi, cliDiLinux, cliDiWindows, COMANDI, dipendenzeVere, ROUND_MS, envPerLaCli, eseguibileBuono, eseguibiliCli, leggiCliAGiri, leggiMascotta, leggiSandbox, mascotteOrca, memoriaCli, ORCA_APP, RIPROVA_BOT_MS, RIPROVA_SERVER_MS, type Dipendenze, type Posto } from './fonti'
+import { componi, componiCoda, leggiTitolo, normaCli, normaMotore, normaSandbox, orchestratoreTra, ordinaProgetti, proveFinite, serverDi, testoAvviso, voceBarra } from './norma'
 import { impostazioniDa, NEUTRE, NOME, type Opzioni } from './opzioni'
 import { avvia, deactivate } from './worker'
 
@@ -328,7 +329,8 @@ test("bot list failures retain the cache and log a safe reason until recovery", 
   ora += 16_000
   const vecchia = await worker.request("regia.aggiorna")
   assert.deepEqual(vecchia.bot.map((b: any) => b.id), prima.bot.map((b: any) => b.id))
-  assert.equal(vecchia.fonti.cli.ok, false)
+  assert.equal(vecchia.fonti.cli.ok, true)
+  assert.deepEqual(vecchia.fonti.cli.parziale, { secondi: 10, da: NOW })
   assert.equal(vecchia.fonti.cli.quando, NOW)
   guasto = 'orca_error'
   assert.equal((await worker.request("regia.aggiorna")).fonti.cli.ok, false)
@@ -359,13 +361,591 @@ test('the production CLI launcher preserves diagnostics on nonzero bot-list and 
   try {
     const fixture = join(directory, 'orca')
     await writeFile(fixture, '#!/bin/sh\nprintf "%s\\n" \'{"ok":false,"error":{"code":"runtime_unavailable"}}\'\nexit 1\n', { mode: 0o700 })
-    await assert.rejects(() => lancia(fixture, ['bot', 'list', '--json']), { motivo: 'orca_error', codice: 'runtime_unavailable' })
+    await assert.rejects(
+      () => leggiCliAGiri({ ...dipendenzeVere(), lancia }, fixture, memoriaCli(), { tutto: true }),
+      { motivo: 'orca_error', codice: 'runtime_unavailable' }
+    )
     assert.deepEqual(JSON.parse(await lancia(fixture, ['eval', '--json'])), {
       ok: false, error: { code: 'runtime_unavailable' }
     })
   } finally {
     await rm(directory, { recursive: true, force: true })
   }
+})
+
+test('the CLI is launched with an environment that has APPDATA on Windows, where the worker has none', () => {
+  // Orca starts the worker with a reduced environment: on Windows there is no APPDATA, and the CLI
+  // cannot find the runtime of Orca without it, so every command comes back `runtime_unavailable`.
+  const win = envPerLaCli({ SystemRoot: 'C:\\Windows' }, 'C:\\Users\\demo', 'win32')
+  assert.equal(win.APPDATA, 'C:\\Users\\demo\\AppData\\Roaming')
+  assert.equal(win.LOCALAPPDATA, 'C:\\Users\\demo\\AppData\\Local')
+  // What the worker already has is left as it is.
+  assert.equal(win.SystemRoot, 'C:\\Windows')
+  assert.equal(envPerLaCli({ APPDATA: 'D:\\altro' }, 'C:\\Users\\demo', 'win32').APPDATA, 'D:\\altro')
+  // Anywhere else nothing changes.
+  assert.deepEqual(envPerLaCli({ PATH: '/usr/bin' }, '/home/demo', 'linux'), { PATH: '/usr/bin' })
+})
+
+test('on Windows the CLI is looked for by its full path, because the worker runs inside the app folder', () => {
+  // Launched by name alone, the CLI looks for its command in the folder it sits in, and the worker
+  // runs inside the app folder: from there the command is not there, and every call dies.
+  const app = 'C:\\Users\\demo\\AppData\\Local\\Programs\\orca'
+  const cli = `${app}\\resources\\bin\\orca.exe`
+  assert.deepEqual(cliDiWindows('win32', `${app}\\resources`, `${app}\\Orca.exe`, 'C:\\Users\\demo'), [cli])
+  // Without `resourcesPath` the folder comes from the executable that is running.
+  assert.deepEqual(cliDiWindows('win32', '', `${app}\\Orca.exe`, 'C:\\Users\\demo'), [cli])
+  // With neither, the default install folder is tried.
+  assert.deepEqual(cliDiWindows('win32', '', '', 'C:\\Users\\demo'), [cli])
+  // Anywhere else nothing is added: the CLI is where `ORCA_APP` says.
+  assert.deepEqual(cliDiWindows('linux', '/opt/orca/resources', '/opt/orca/orca', '/home/demo'), [])
+})
+
+const MAC: Posto = { sistema: 'darwin', ambiente: {} }
+const LINUX: Posto = { sistema: 'linux', ambiente: {} }
+
+test('one list of executables for the reads and for a choice sent: the setting, the app of this system, then PATH', () => {
+  assert.deepEqual(eseguibiliCli('', HOME, MAC), [ORCA_APP, 'orca'])
+  assert.deepEqual(eseguibiliCli(' ~/bin/orca ', HOME, MAC), [HOME + '/bin/orca', ORCA_APP, 'orca'])
+  // The macOS app path is tried on macOS only: on Windows it would be a folder at the root of the disk.
+  const app = 'C:\\Users\\demo\\AppData\\Local\\Programs\\orca'
+  const win: Posto = { sistema: 'win32', ambiente: {}, risorse: `${app}\\resources`, eseguibile: `${app}\\Orca.exe` }
+  assert.deepEqual(eseguibiliCli('', 'C:\\Users\\demo', win), [`${app}\\resources\\bin\\orca.exe`, 'orca'])
+  for (const posto of [LINUX, { sistema: 'freebsd', ambiente: {} } as Posto]) assert.equal(eseguibiliCli('', HOME, posto).includes(ORCA_APP), false)
+  // The executable that answered the reads is the one a choice is sent with.
+  const dip = { ...finte().dip, posto: win }
+  const mem = memoriaCli()
+  mem.buono = 'orca'
+  assert.equal(eseguibileBuono(dip, '', mem), 'orca')
+  assert.equal(eseguibileBuono(dip, '', memoriaCli()), `C:\\Users\\demo\\AppData\\Local\\Programs\\orca\\resources\\bin\\orca.exe`)
+})
+
+test('on Linux the CLI is looked for in the shim Orca keeps, then in the installed app, then as `orca-ide`', () => {
+  const candidates = cliDiLinux('/home/demo', 'linux', { ORCA_USER_DATA_PATH: '/home/demo/.xdg/orca' }, '/opt/Orca/resources', '/usr/lib/orca-ide/app.asar.unpacked/out/main/plugin-host-entry.js')
+  assert.equal(candidates[0], '/home/demo/.xdg/orca/linux-orca-cli-shim/orca')
+  assert.equal(candidates[1], '/home/demo/.config/orca/linux-orca-cli-shim/orca')
+  assert.ok(candidates.includes('/opt/Orca/resources/bin/orca-ide'))
+  assert.ok(candidates.includes('/usr/lib/orca-ide/bin/orca-ide'))
+  assert.equal(candidates.at(-1), '/home/demo/.local/bin/orca-ide')
+  assert.equal(new Set(candidates).size, candidates.length)
+  // Orca before 1.4.280 does not give its data folder: the default one is tried, once.
+  assert.equal(cliDiLinux('/home/demo', 'linux', { ORCA_USER_DATA_PATH: '   ' }, '', '')[0], '/home/demo/.config/orca/linux-orca-cli-shim/orca')
+  assert.equal(cliDiLinux('/home/demo', 'linux', { ORCA_USER_DATA_PATH: '/home/demo/.config/orca' }, '', '').filter((c) => c.endsWith('linux-orca-cli-shim/orca')).length, 1)
+  assert.deepEqual(cliDiLinux('/Users/demo', 'darwin', {}, '/Applications/Orca.app/Contents/Resources', ''), [])
+  assert.deepEqual(cliDiLinux('C:\\Users\\demo', 'win32', {}, '', ''), [])
+})
+
+test('on Linux a bare `orca` is never run, not even last: there it is the GNOME screen reader', async () => {
+  for (const posto of [LINUX, { sistema: 'linux', ambiente: { ORCA_USER_DATA_PATH: '/home/demo/.config/orca', PATH: '/usr/bin' }, risorse: '/opt/Orca/resources' } as Posto]) {
+    const lista = eseguibiliCli('', '/home/demo', posto)
+    assert.equal(lista.at(-1), 'orca-ide')
+    assert.equal(lista.includes('orca'), false)
+    assert.equal(lista.includes('/home/demo/.local/bin/orca'), false)
+    assert.equal(lista.includes('/usr/bin/orca'), false)
+  }
+  // The setting comes first, whatever it says, with the home folder spelled out.
+  assert.equal(eseguibiliCli('~/bin/my-orca', '/home/demo', LINUX)[0], '/home/demo/bin/my-orca')
+  // A worker where nothing answers tries every candidate and still never the bare name.
+  const f = finte()
+  const provati: string[] = []
+  f.dip.posto = LINUX
+  f.dip.lancia = async (eseguibile) => {
+    provati.push(eseguibile)
+    throw Object.assign(new Error('spawn ' + eseguibile + ' ENOENT'), { code: 'ENOENT' })
+  }
+  const { worker } = await monta(f)
+  assert.equal((await worker.request('regia.aggiorna')).fonti.cli.ok, false)
+  assert.ok(provati.includes('orca-ide') && !provati.includes('orca'), provati.join())
+})
+
+/**
+ * `bot list` as a hung paired server makes it: the CLI is killed by the deadline (`stato.lenta`, which a test flips; it starts
+ * hung). Every command that also asks the paired servers would hang the same way, so none is a way round: what the panel shows
+ * meanwhile is the last full list.
+ */
+function conListaCheNonRisponde(opzioni: { killed?: boolean } = { killed: true }) {
+  const f = finte()
+  const demo = f.dip.lancia
+  const log: { eseguibile: string; comando: string; scadenza?: number }[] = []
+  const stato = { lenta: true }
+  f.dip.lancia = async (eseguibile, argomenti, scadenzaMs) => {
+    const comando = argomenti.filter((a) => a !== '--json').join(' ')
+    log.push({ eseguibile, comando, scadenza: scadenzaMs })
+    if (comando === 'bot list' && stato.lenta) throw Object.assign(new Error('Command failed'), opzioni.killed ? { killed: true, signal: 'SIGTERM' } : { code: 'ENOENT' })
+    return demo(eseguibile, argomenti, scadenzaMs)
+  }
+  return { f, log, stato }
+}
+const botsLocali = () => (demoCli(NOW) as any)['bot list'].bots as any[]
+
+test('a `bot list` that hangs does not take the panel down: the last full list shows, the notice says why, and it is asked again in the background a minute later', async () => {
+  const { f, log, stato } = conListaCheNonRisponde()
+  const mem = memoriaCli()
+  let ora = NOW
+  f.dip.adesso = () => ora
+  // The first round: `bot list` answers, and its list is kept.
+  stato.lenta = false
+  const cero = await leggiCliAGiri(f.dip, '', mem, { tutto: true })
+  assert.equal(cero.parziale, undefined)
+  // Then it hangs. The next round asks it once, with its deadline, and is killed.
+  stato.lenta = true
+  ora += 4000
+  const uno = await leggiCliAGiri(f.dip, '', mem, { quanti: 1, scadenzaBotMs: 3000 })
+  assert.deepEqual(uno.bots.map((b: any) => b.id).sort(), botsLocali().map((b) => b.id).sort())
+  assert.deepEqual(uno.parziale, { secondi: 3, da: NOW })
+  assert.deepEqual(log.filter((l) => l.comando === 'bot list').map((l) => l.scadenza).slice(-1), [3000])
+  // The bots' own items, work and chats still come: the rest of the round ran.
+  assert.ok(log.some((l) => l.comando.startsWith('bot item list --bot ')))
+  // The next rounds (every 4 s) do not pay the deadline again, and the notice stays.
+  const antes = log.filter((l) => l.comando === 'bot list').length
+  ora += 4000
+  const due = await leggiCliAGiri(f.dip, '', mem, { quanti: 1, scadenzaBotMs: 3000 })
+  assert.equal(log.filter((l) => l.comando === 'bot list').length, antes)
+  assert.deepEqual(due.parziale, { secondi: 3, da: NOW })
+  // A minute after it was killed the full list is asked for again IN THE BACKGROUND: the round does not wait for it.
+  ora += RIPROVA_BOT_MS
+  stato.lenta = false
+  const tre = await leggiCliAGiri(f.dip, '', mem, { quanti: 1, scadenzaBotMs: 3000 })
+  assert.equal(log.filter((l) => l.comando === 'bot list').length, antes + 1)
+  assert.deepEqual(tre.parziale, { secondi: 3, da: NOW })
+  // It answered: the next round has the full list and no notice, and does not ask a third time.
+  await mem.sonda
+  ora += 4000
+  const quattro = await leggiCliAGiri(f.dip, '', mem, { quanti: 1 })
+  assert.equal(quattro.parziale, undefined)
+  assert.equal(mem.lista, null)
+  assert.equal(log.filter((l) => l.comando === 'bot list').length, antes + 1)
+  // A background try that is killed again keeps the old list and the notice, and waits another minute.
+  const otra = conListaCheNonRisponde()
+  const m2 = memoriaCli()
+  let ora2 = NOW
+  otra.f.dip.adesso = () => ora2
+  otra.stato.lenta = false
+  await leggiCliAGiri(otra.f.dip, '', m2, { tutto: true })
+  otra.stato.lenta = true
+  ora2 += 4000
+  await leggiCliAGiri(otra.f.dip, '', m2, { tutto: true })
+  ora2 += RIPROVA_BOT_MS
+  await leggiCliAGiri(otra.f.dip, '', m2, { quanti: 1 })
+  await m2.sonda
+  assert.equal(m2.ultima?.nuova, false)
+  assert.equal(m2.lista?.quando, ora2)
+  assert.deepEqual((await leggiCliAGiri(otra.f.dip, '', m2, { quanti: 1 })).parziale, { secondi: 10, da: NOW })
+})
+
+test('the retry of a hung bot list never holds a round: the round returns while the retry is still pending', async () => {
+  const { f, stato } = conListaCheNonRisponde()
+  const mem = memoriaCli()
+  let ora = NOW
+  f.dip.adesso = () => ora
+  stato.lenta = false
+  await leggiCliAGiri(f.dip, '', mem, { tutto: true })
+  stato.lenta = true
+  ora += 4000
+  await leggiCliAGiri(f.dip, '', mem, { tutto: true })
+  const real = f.dip.lancia
+  // From now on bot list hangs for good (never answers); the rest answers.
+  f.dip.lancia = (e, a, s) => (a.includes('list') && a[0] === 'bot' && a.length <= 3 ? new Promise<string>(() => {}) : real(e, a, s))
+  ora += RIPROVA_BOT_MS
+  const ronda = await Promise.race([leggiCliAGiri(f.dip, '', mem, { quanti: 1 }), new Promise<string>((r) => setTimeout(() => r('held'), 1500))])
+  assert.notEqual(ronda, 'held')
+  assert.ok(mem.sonda, 'the retry is running in the background')
+})
+
+test('a `bot list` killed by its deadline is not tried again with the next executable', async () => {
+  const { f, log, stato } = conListaCheNonRisponde()
+  const mem = memoriaCli()
+  stato.lenta = false
+  await leggiCliAGiri(f.dip, '/custom/orca', mem, { tutto: true })
+  stato.lenta = true
+  log.length = 0
+  await leggiCliAGiri(f.dip, '/custom/orca', mem, { tutto: true })
+  // One executable answered the deadline: the others would only wait the same time again.
+  assert.equal(new Set(log.filter((l) => l.comando === 'bot list').map((l) => l.eseguibile)).size, 1)
+  assert.equal(log.find((l) => l.comando === 'bot list')?.eseguibile, '/custom/orca')
+  // The rest of the round goes to that same executable.
+  assert.equal(log.find((l) => l.comando === 'worktree ps --limit 300')?.eseguibile, '/custom/orca')
+  // An executable that is not there (not a deadline) does let the next one try.
+  const falta = conListaCheNonRisponde({ killed: false })
+  await leggiCliAGiri(falta.f.dip, '/custom/orca', memoriaCli(), { tutto: true }).catch(() => {})
+  assert.ok(new Set(falta.log.filter((l) => l.comando === 'bot list').map((l) => l.eseguibile)).size > 1)
+})
+
+test('worker: a hung `bot list` after a full one shows the last full list and an amber notice, not the red banner or "data stalled"', async () => {
+  const { f, stato } = conListaCheNonRisponde()
+  stato.lenta = false
+  let ora = NOW - 120_000
+  f.dip.adesso = () => ora
+  const { worker } = await monta(f)
+  assert.equal((await worker.request('regia.aggiorna')).fonti.cli.parziale, undefined)
+  // Two minutes later `bot list` hangs: the list from two minutes ago stays, marked.
+  stato.lenta = true
+  ora = NOW
+  const q = await worker.request('regia.aggiorna')
+  assert.equal(q.fonti.cli.ok, true)
+  assert.deepEqual(q.fonti.cli.parziale, { secondi: 10, da: NOW - 120_000 })
+  assert.equal(q.bot.length, 6)
+  const V = await import('../panel/viste.js')
+  const html = V.fonti(q, NOW)
+  assert.ok(html.includes('class="fonte avviso"'), html)
+  assert.ok(html.includes('the last full list, read 2 min ago'), html)
+  assert.ok(!html.includes('guasto') && !html.includes('not answering'), html)
+  assert.ok(!voceBarra(q).text.includes('stalled'))
+})
+
+test('worker: a worker that starts while `bot list` hangs has no list to keep: the red banner, until the background ask is answered', async () => {
+  const { f, stato } = conListaCheNonRisponde()
+  const { worker } = await monta(f)
+  const q = await worker.request('regia.aggiorna')
+  assert.equal(q.fonti.cli.ok, false)
+  assert.equal(q.fonti.cli.parziale, undefined)
+  const V = await import('../panel/viste.js')
+  assert.ok(V.fonti(q, NOW).includes('not answering'))
+  stato.lenta = false
+  assert.equal((await worker.request('regia.aggiorna')).fonti.cli.ok, true)
+})
+
+test('"data stalled" only when no source is alive: the plugin API alone keeps the status bar from saying it', () => {
+  const sinCli = (workspaces: any[] | null) => componi({ adesso: NOW, cli: { parte: null, quando: null, errore: 'no CLI' }, motore: { parte: null, errore: null }, motoreSpento: true, api: { workspaces }, botInArrivo: [], casa: HOME, opzioni: NEUTRE })
+  // Nothing alive: stalled, in red.
+  const muerto = voceBarra(sinCli(null))
+  assert.deepEqual([muerto.text, muerto.tone], [`${NOME} · data stalled`, 'danger'])
+  // The CLI is down but Orca's own window answers: a warning that says what is stale, not "stalled".
+  const vivo = voceBarra(sinCli([{ id: 'w1', path: HOME + '/code/x', displayName: 'x', status: 'working' }]))
+  assert.equal(vivo.tone, 'warning')
+  assert.ok(!vivo.text.includes('stalled'), vivo.text)
+  assert.ok(vivo.tooltip.includes('Orca window'), vivo.tooltip)
+  // A state file that was asked for and does not answer is a failure of its own: red, as before.
+  const conFile = voceBarra(componi({ adesso: NOW, cli: { parte: null, quando: null, errore: 'no CLI' }, motore: { parte: null, errore: 'ENOENT' }, api: { workspaces: [{ id: 'w1', path: HOME + '/code/x', displayName: 'x', status: 'working' }] }, botInArrivo: [], casa: HOME, opzioni: NEUTRE }))
+  assert.equal(conFile.tone, 'danger')
+})
+
+test('after a hung `bot list`, a CLI that is gone is said so within a minute: the kept list does not hide it for ever', async () => {
+  const s: { stato: 'viva' | 'ferma' | 'sparita' } = { stato: 'viva' }
+  const f = finte()
+  const demo = f.dip.lancia
+  f.dip.lancia = async (e, a, t) => {
+    if (s.stato === 'sparita') throw Object.assign(new Error('spawn ' + e + ' ENOENT'), { code: 'ENOENT' })
+    if (s.stato === 'ferma' && a[0] === 'bot' && a[1] === 'list') throw Object.assign(new Error('Command failed'), { killed: true, signal: 'SIGTERM' })
+    return demo(e, a, t)
+  }
+  const mem = memoriaCli()
+  let ora = NOW
+  f.dip.adesso = () => ora
+  const giro = async (dopo: number, tutto = false) => {
+    ora += dopo
+    try {
+      const g = await leggiCliAGiri(f.dip, '', mem, { tutto, quanti: 1 })
+      await mem.sonda
+      return g.parziale ? 'vecchia' : 'buona'
+    } catch {
+      await mem.sonda
+      return 'errore'
+    }
+  }
+  assert.equal(await giro(0, true), 'buona')
+  s.stato = 'ferma'
+  assert.equal(await giro(4_000), 'vecchia')
+  // Orca is closed. The background ask finds it a minute later, and the round after says it.
+  s.stato = 'sparita'
+  await giro(RIPROVA_BOT_MS)
+  assert.equal(await giro(4_000), 'errore')
+  assert.equal(await giro(RIPROVA_BOT_MS), 'errore')
+  // It comes back: the next round reads it again.
+  s.stato = 'viva'
+  assert.equal(await giro(4_000), 'buona')
+  // The same for a Refresh that finds the CLI gone: the rounds after it do not go back to the old list.
+  s.stato = 'ferma'
+  assert.equal(await giro(4_000), 'vecchia')
+  s.stato = 'sparita'
+  assert.equal(await giro(4_000, true), 'errore')
+  assert.equal(await giro(4_000), 'errore')
+})
+
+test('a queue holder set by name: at the first round another bot\'s hung items do not leave the queue empty', async () => {
+  const f = finte()
+  const demo = f.dip.lancia
+  let fermato = false
+  f.dip.lancia = async (e, a, t) => {
+    if (!fermato && a[0] === 'bot' && a[1] === 'item' && a.includes(BOTS.atlas.id)) {
+      fermato = true
+      throw Object.assign(new Error('Command failed'), { killed: true, signal: 'SIGTERM' })
+    }
+    return demo(e, a, t)
+  }
+  const { worker } = await monta(f, { queueBot: 'Pixel' })
+  const q = await worker.request('regia.aggiorna')
+  assert.ok(fermato)
+  assert.deepEqual([q.coda.bot, q.coda.presente], ['Pixel', true])
+  assert.ok(q.coda.voci.length > 0, 'the holder\'s items were read')
+})
+
+/**
+ * The review of the paired-server part, change by change. `muertos(quien)`: the demo CLI, except that a command for which
+ * `quien(command)` is true is killed by its deadline (what a paired server that hangs does to `bot list` and to the reads that
+ * also ask the paired servers). `quien` may read state the test flips.
+ */
+function muertos(quien: (comando: string) => boolean) {
+  const f = finte()
+  const demo = f.dip.lancia
+  const log: string[] = []
+  f.dip.lancia = async (e, a, s) => {
+    const c = a.filter((x) => x !== '--json').join(' ')
+    log.push(c)
+    if (quien(c)) throw Object.assign(new Error('Command failed'), { killed: true, signal: 'SIGTERM' })
+    return demo(e, a, s)
+  }
+  return { f, log }
+}
+const cuantos = (log: string[], c: string): number => log.filter((x) => x === c).length
+const ECHO = BOTS.echo.id
+const PIXEL = BOTS.pixel.id
+
+test('change 1: with no bot homes, one failed `bot list` is retried in the background, and the same worker recovers', async () => {
+  const s = { lenta: true }
+  const { f, log } = muertos((c) => s.lenta && c === 'bot list')
+  f.dip.elenca = async () => {
+    throw new Error('ENOENT')
+  }
+  const mem = memoriaCli()
+  let ora = NOW
+  f.dip.adesso = () => ora
+  await assert.rejects(() => leggiCliAGiri(f.dip, '', mem, { tutto: true }))
+  // A minute later the list answers. The round that finds the minute gone starts the retry, whatever it does itself.
+  s.lenta = false
+  ora += RIPROVA_BOT_MS
+  await leggiCliAGiri(f.dip, '', mem, { quanti: 1 }).catch(() => {})
+  await mem.sonda
+  assert.equal(cuantos(log, 'bot list'), 2)
+  // The next round has the list, with no notice: the panel is back without a restart.
+  ora += 4000
+  const g = await leggiCliAGiri(f.dip, '', mem, { quanti: 1 })
+  assert.equal(g.bots.length, 6)
+  assert.equal(g.parziale, undefined)
+})
+
+test('change 1: the round that takes the list the background ask brought uses the executable that answered it, not the first of the list', async () => {
+  // Only `orca` on the PATH is there: the app's own path and the Windows path are not (ENOENT).
+  const s = { lenta: true }
+  const f = finte()
+  const demo = f.dip.lancia
+  const usados: string[] = []
+  f.dip.posto = MAC
+  f.dip.lancia = async (e, a, t) => {
+    if (e !== 'orca') throw Object.assign(new Error('spawn ' + e + ' ENOENT'), { code: 'ENOENT' })
+    usados.push(a.filter((x) => x !== '--json').join(' '))
+    if (s.lenta && a[0] === 'bot' && a[1] === 'list') throw Object.assign(new Error('Command failed'), { killed: true, signal: 'SIGTERM' })
+    return demo(e, a, t)
+  }
+  const mem = memoriaCli()
+  let ora = NOW
+  f.dip.adesso = () => ora
+  await assert.rejects(() => leggiCliAGiri(f.dip, '', mem, { tutto: true }))
+  s.lenta = false
+  ora += RIPROVA_BOT_MS
+  await leggiCliAGiri(f.dip, '', mem, { quanti: 1 }).catch(() => {})
+  await mem.sonda
+  usados.length = 0
+  ora += 4000
+  const g = await leggiCliAGiri(f.dip, '', mem, { quanti: 1 })
+  assert.equal(g.parziale, undefined)
+  assert.ok(g.perBot[BOTS.atlas.id].item?.items?.length > 0, 'the round read the queue with the executable that answers')
+  assert.ok(usados.length > 3)
+})
+
+test('change 4: a refresh killed right after the background ask answered keeps the list marked, with no clean round in between', async () => {
+  const { f, log, stato } = conListaCheNonRisponde()
+  const mem = memoriaCli()
+  let ora = NOW
+  f.dip.adesso = () => ora
+  stato.lenta = false
+  await leggiCliAGiri(f.dip, '', mem, { tutto: true })
+  stato.lenta = true
+  ora += 4000
+  await leggiCliAGiri(f.dip, '', mem, { tutto: true })
+  ora += RIPROVA_BOT_MS
+  stato.lenta = false
+  await leggiCliAGiri(f.dip, '', mem, { quanti: 1 })
+  await mem.sonda
+  // The ask was answered, and the person presses Refresh while `bot list` hangs again.
+  stato.lenta = true
+  ora += 4000
+  const antes = log.filter((l) => l.comando === 'bot list').length
+  assert.ok((await leggiCliAGiri(f.dip, '', mem, { tutto: true })).parziale)
+  assert.equal(log.filter((l) => l.comando === 'bot list').length, antes + 1)
+  // The next round has the notice, and does not ask `bot list` in the foreground again.
+  ora += 4000
+  assert.ok((await leggiCliAGiri(f.dip, '', mem, { quanti: 1 })).parziale)
+  assert.equal(log.filter((l) => l.comando === 'bot list').length, antes + 1)
+})
+
+test('change 1, kept list: a `bot list` that hangs after it answered shows the last full list, marked as old, paired bots included', async () => {
+  const QUILL = 'a0000000-0000-4000-8000-000000000099'
+  const s = { lenta: false }
+  const { f } = muertos((c) => s.lenta && c === 'bot list')
+  const demo = f.dip.lancia
+  // A bot of a paired server: in `bot list`, in no home of this computer.
+  f.dip.lancia = async (e, a, t) => {
+    const r = await demo(e, a, t)
+    return a[0] === 'bot' && a[1] === 'list' ? JSON.stringify({ ok: true, result: { bots: [...JSON.parse(r).result.bots, { id: QUILL, name: 'Quill', agent: 'claude', paused: false, specialty: '' }] } }) : r
+  }
+  const mem = memoriaCli()
+  let ora = NOW
+  f.dip.adesso = () => ora
+  assert.equal((await leggiCliAGiri(f.dip, '', mem, { tutto: true })).bots.length, 7)
+  s.lenta = true
+  ora += 4000
+  const g = await leggiCliAGiri(f.dip, '', mem, { tutto: true })
+  assert.ok(g.bots.some((b: any) => b.id === QUILL), 'Quill is still in the list')
+  assert.deepEqual(g.parziale, { secondi: 10, da: NOW })
+})
+
+test('change 2: a choice sent to a paired server\'s bot is not forgotten while the list is partial, and a second click sends nothing', async () => {
+  const QUILL = 'a0000000-0000-4000-8000-000000000099'
+  const s = { lenta: false, vacia: false }
+  const { f } = muertos((c) => s.lenta && c === 'bot list')
+  const demo = f.dip.lancia
+  const sage = ((demoCli(NOW) as any)[`bot item list --bot ${BOTS.sage.id}`].items as any[])[0]
+  const suyo = { ...sage, uid: 'demo-q1', number: 61, title: 'Pick the cache size' }
+  // Quill: a bot of a paired server. Its item asks a question; `s.vacia`: the server answers an empty list for a while.
+  f.dip.lancia = async (e, a, t) => {
+    const c = a.filter((x) => x !== '--json').join(' ')
+    if (c === 'bot list') return JSON.stringify({ ok: true, result: { bots: [...JSON.parse(await demo(e, a, t)).result.bots, { id: QUILL, name: 'Quill', agent: 'claude', paused: false, specialty: '' }] } })
+    if (c === `bot item list --bot ${QUILL}`) return JSON.stringify({ ok: true, result: { counts: {}, items: s.vacia ? [] : [suyo] } })
+    if (/^bot (work list|chats) --bot a0000000-0000-4000-8000-000000000099$/.test(c)) return JSON.stringify({ ok: true, result: { items: [], workspaces: [], chats: [] } })
+    if (c === 'bot item show 61') return JSON.stringify({ ok: true, result: { item: { ...suyo, owner: { botId: QUILL, name: 'Quill' } }, events: [] } })
+    return demo(e, a, t)
+  }
+  const { host, worker } = await monta(f, {}, scelto(BOTS.atlas))
+  const clic = { item: `${QUILL}:demo-q1`, evento: 'ev-s6', q: 0, o: 1 }
+  const clave = `${QUILL}:demo-q1:ev-s6:0`
+  await worker.request('regia.aggiorna')
+  assert.equal((await worker.request('regia.scelta', clic)).stato, 'inviata')
+  assert.equal(f.invii.length, 1)
+  // The paired server hangs, and what still answers from it is an empty queue: the list is partial.
+  s.lenta = true
+  s.vacia = true
+  const parcial = await worker.request('regia.aggiorna')
+  assert.ok(parcial.fonti.cli.parziale, 'the list is partial')
+  assert.equal(parcial.fonti.cli.errore, null)
+  // The choice is still remembered, in the picture and in the plugin's storage.
+  assert.ok(clave in ((host.data().storage['scelte.inviate'] ?? {}) as object), 'the sent choice was forgotten')
+  // The server answers again, and the same question is back: a second click sends nothing more.
+  s.lenta = false
+  s.vacia = false
+  await worker.request('regia.aggiorna')
+  assert.deepEqual(await worker.request('regia.scelta', clic), { stato: 'inviata', o: 1, quando: NOW, gia: true })
+  assert.equal(f.invii.length, 1)
+})
+
+test('change 3: a slow read of one bot is skipped for that bot only: the same read of the others goes on at the next round', async () => {
+  const { f, log } = muertos((c) => c === `bot item list --bot ${ECHO}`)
+  const mem = memoriaCli()
+  let ora = NOW
+  f.dip.adesso = () => ora
+  const opz = { tuttiGliItem: false, prioritario: BOTS.atlas.id }
+  await leggiCliAGiri(f.dip, '', mem, { ...opz, tutto: true })
+  const eco = cuantos(log, `bot item list --bot ${ECHO}`)
+  assert.equal(eco, 1)
+  // The next round reads every bot's items: Echo's is skipped (slow, for a minute); nobody else's is.
+  ora += 4000
+  const g = await leggiCliAGiri(f.dip, '', mem, { ...opz, quanti: 99 })
+  assert.equal(cuantos(log, `bot item list --bot ${ECHO}`), eco)
+  for (const b of [BOTS.atlas, BOTS.sage]) assert.ok(g.perBot[b.id].item?.items?.length > 0, `${b.name}'s items`)
+  // A minute after it was killed, Echo's items are asked again.
+  ora += RIPROVA_BOT_MS
+  await leggiCliAGiri(f.dip, '', mem, { ...opz, quanti: 99 })
+  assert.equal(cuantos(log, `bot item list --bot ${ECHO}`), eco + 1)
+})
+
+test('change 3: the queue\'s own reads are never skipped: a bot whose items are slow is asked again at the next round', async () => {
+  const { f, log } = muertos((c) => c === `bot item list --bot ${ECHO}`)
+  const mem = memoriaCli()
+  let ora = NOW
+  f.dip.adesso = () => ora
+  await leggiCliAGiri(f.dip, '', mem, { tutto: true, tuttiGliItem: true })
+  const antes = cuantos(log, `bot item list --bot ${ECHO}`)
+  ora += 4000
+  const g = await leggiCliAGiri(f.dip, '', mem, { quanti: 1, tuttiGliItem: true })
+  assert.equal(cuantos(log, `bot item list --bot ${ECHO}`), antes + 1)
+  // And nobody else's queue is emptied by it.
+  assert.ok(g.perBot[BOTS.sage.id].item?.items?.length > 0)
+  assert.ok(g.perBot[BOTS.atlas.id].item?.items?.length > 0)
+})
+
+test('change 3: a read that hangs for every bot costs one deadline in a round, not one per bot', async () => {
+  const { f, log } = muertos((c) => c.startsWith('bot work list --bot '))
+  const mem = memoriaCli()
+  let ora = NOW
+  f.dip.adesso = () => ora
+  const g = await leggiCliAGiri(f.dip, '', mem, { tutto: true })
+  const lavori = () => log.filter((c) => c.startsWith('bot work list --bot '))
+  assert.equal(lavori().length, 1)
+  // Everything else was read for every bot.
+  assert.equal(log.filter((c) => c.startsWith('bot chats --bot ')).length, g.bots.length)
+  // The next round: the bot that was killed is skipped for its minute, and the next one is tried: one more deadline, not more.
+  ora += 4000
+  await leggiCliAGiri(f.dip, '', mem, { quanti: 99 })
+  assert.equal(lavori().length, 2)
+  assert.notEqual(lavori()[0], lavori()[1])
+})
+
+test('change 4: refresh asks `bot list` again every time, however recently it was killed, and the slow per-bot reads with it', async () => {
+  const s = { lenta: false }
+  const { f, log } = muertos((c) => (s.lenta && c === 'bot list') || c === `bot work list --bot ${PIXEL}`)
+  const { worker } = await monta(f)
+  const uno = await worker.request('regia.aggiorna')
+  assert.equal(uno.fonti.cli.parziale, undefined)
+  assert.equal(cuantos(log, `bot work list --bot ${PIXEL}`), 1)
+  // The paired server hangs. Refresh, and refresh again at once: `bot list` and Pixel's slow read are asked each time.
+  s.lenta = true
+  await worker.request('regia.aggiorna')
+  await worker.request('regia.aggiorna')
+  assert.equal(cuantos(log, 'bot list'), 3)
+  assert.equal(cuantos(log, `bot work list --bot ${PIXEL}`), 3)
+  // The server is back: the very next refresh shows the full list and no notice.
+  s.lenta = false
+  const cuatro = await worker.request('regia.aggiorna')
+  assert.equal(cuantos(log, 'bot list'), 4)
+  assert.equal(cuatro.fonti.cli.ok, true)
+  assert.equal(cuatro.fonti.cli.parziale, undefined)
+  assert.equal(cuatro.bot.length, 6)
+})
+
+test('a sent choice is forgotten only after a real read of its items, and a bot of another computer does not stop that', async () => {
+  // A bot of a paired server: `bot list` has it, and this computer cannot read its items.
+  const LONTANO = 'a0000000-0000-4000-8000-000000000077'
+  const f = finte()
+  const demo = f.dip.lancia
+  const stato = { chiusa: false, guasta: false }
+  f.dip.lancia = async (e, argomenti) => {
+    const c = argomenti.filter((a) => a !== '--json').join(' ')
+    if (c.includes(LONTANO)) return JSON.stringify({ ok: false, error: { code: 'invalid_argument', message: 'No bot named ' + LONTANO } })
+    if (c === `bot item list --bot ${BOTS.atlas.id}`) {
+      if (stato.guasta) throw new Error('Command failed: runtime_unavailable')
+      if (stato.chiusa) return JSON.stringify({ ok: true, result: { counts: {}, items: [] } })
+    }
+    const r = await demo(e, argomenti)
+    if (c !== 'bot list') return r
+    const lista = JSON.parse(r)
+    lista.result.bots.push({ id: LONTANO, name: 'Faraway', agent: 'claude', paused: false, specialty: '', server: { name: 'hub', on: 'hub' } })
+    return JSON.stringify(lista)
+  }
+  const sua = `${LONTANO}:demo-1:ev-1:0`
+  const { host, worker } = await monta(f, {}, { ...scelto(BOTS.atlas), 'scelte.inviate': { [sua]: { o: 0, quando: 1 } } })
+  const salvate = () => Object.keys((host.data().storage['scelte.inviate'] ?? {}) as object)
+  const chiave = `${DODICI.item}:ev-12:0`
+  await worker.request('regia.aggiorna')
+  assert.equal((await worker.request('regia.scelta', DODICI)).stato, 'inviata')
+  assert.deepEqual(salvate().sort(), [chiave, sua].sort())
+  // A read that goes wrong forgets nothing.
+  stato.guasta = true
+  await worker.request('regia.aggiorna')
+  assert.ok(salvate().includes(chiave))
+  // Read for real, and the question is gone: forgotten. The one about the other computer's bot stays.
+  stato.guasta = false
+  stato.chiusa = true
+  await worker.request('regia.aggiorna')
+  assert.deepEqual(salvate(), [sua])
 })
 
 test('worker, nothing configured: a full picture, no state file looked for, read-only commands only', async () => {
@@ -416,20 +996,51 @@ test('worker, with a state file: only that file is read, and only its folder is 
   assert.ok(f.letti.every((p) => p === stato || /\/\.orca\/bots\/[a-z]+\/bot\.json$/.test(p)), f.letti.join())
 })
 
+test('Windows mascot paths include Orca resources and macOS retains its app path', () => {
+  const windows = mascotteOrca('win32', {
+    LOCALAPPDATA: 'C:\\Users\\demo\\AppData\\Local',
+    ProgramFiles: 'C:\\Program Files',
+    'ProgramFiles(x86)': 'C:\\Program Files (x86)'
+  }, '', '')
+  assert.deepEqual(windows, [
+    'C:\\Users\\demo\\AppData\\Local\\Programs\\orca\\resources\\app.asar.unpacked\\out\\renderer\\assets',
+    'C:\\Program Files\\orca\\resources\\app.asar.unpacked\\out\\renderer\\assets',
+    'C:\\Program Files (x86)\\orca\\resources\\app.asar.unpacked\\out\\renderer\\assets'
+  ])
+  assert.deepEqual(mascotteOrca('win32', { LOCALAPPDATA: 'D:\\Local' }, '', ''), [
+    'D:\\Local\\Programs\\orca\\resources\\app.asar.unpacked\\out\\renderer\\assets'
+  ])
+  assert.deepEqual(mascotteOrca('win32', {}, '', ''), [])
+  assert.deepEqual(mascotteOrca('darwin', {}), ['/Applications/Orca.app/Contents/Resources/app.asar.unpacked/out/renderer/assets'])
+})
+
+test('on Windows the mascots are read from the Orca that runs the plugin first, wherever it is installed', () => {
+  // Orca gives a worker no `ProgramFiles`: an install there is found only through the app that runs it.
+  const app = 'D:\\Apps\\Orca'
+  const assets = `${app}\\resources\\app.asar.unpacked\\out\\renderer\\assets`
+  assert.deepEqual(mascotteOrca('win32', {}, `${app}\\resources`, `${app}\\Orca.exe`), [assets])
+  assert.deepEqual(mascotteOrca('win32', {}, '', `${app}\\Orca.exe`), [assets])
+  const prima = mascotteOrca('win32', { LOCALAPPDATA: 'D:\\Local' }, `${app}\\resources`, '')
+  assert.deepEqual(prima, [assets, 'D:\\Local\\Programs\\orca\\resources\\app.asar.unpacked\\out\\renderer\\assets'])
+})
+
 test('a bot\'s mascot is read from the Orca app on this machine, and only a plain, safe SVG is accepted', async () => {
   const cartella = '/Applications/Fake.app/assets'
   const svg = (dentro: string) => new TextEncoder().encode(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 8 8">${dentro}</svg>`)
-  const con = (nomi: Record<string, Uint8Array>, collegamento = false): Dipendenze => ({
+  const con = (nomi: Record<string, Uint8Array>, collegamento = false, assets = cartella): Dipendenze => ({
     ...finte().dip,
-    elenca: async (c) => (c === cartella ? Object.keys(nomi) : []),
+    elenca: async (c) => (c === assets ? Object.keys(nomi) : []),
     stato: async (p) => {
-      const b = nomi[p.slice(cartella.length + 1)]
+      const b = nomi[p.slice(assets.length + 1)]
       if (!b) throw new Error('ENOENT')
       return { file: !collegamento, byte: b.length, modificato: 5 }
     },
-    leggiByte: async (p) => nomi[p.slice(cartella.length + 1)]
+    leggiByte: async (p) => nomi[p.slice(assets.length + 1)]
   })
   const buono = svg('<path d="M0 0h8v8z"/>')
+  const windowsAssets = mascotteOrca('win32', { LOCALAPPDATA: 'C:\\Users\\demo\\AppData\\Local' })[0]
+  const windowsMascot = await leggiMascotta(con({ 'N1-AbCdEf12.svg': buono }, false, windowsAssets), 'N1', null, [windowsAssets])
+  assert.equal(windowsMascot?.url.startsWith('data:image/svg+xml;base64,'), true)
   const letta = await leggiMascotta(con({ 'N1-AbCdEf12.svg': buono, 'N1-cut-AbCdEf12.webp': buono }), 'N1', null, [cartella])
   assert.equal(letta?.url.startsWith('data:image/svg+xml;base64,'), true)
   assert.equal(letta?.impronta, `mascot:N1-AbCdEf12.svg:${buono.length}:5`)
@@ -443,6 +1054,572 @@ test('a bot\'s mascot is read from the Orca app on this machine, and only a plai
     assert.equal(await leggiMascotta(con({ 'N1-AbCdEf12.svg': svg(cattivo) }), 'N1', null, [cartella]), null, cattivo)
   }
   assert.equal(await leggiMascotta(con({}), 'N1', null, ['/no/such/folder']), null)
+})
+
+// ---------- client and server: this machine shows, a paired Orca server holds the bots ----------
+
+/** A stand-in CLI for a laptop paired with the server `hub`: the bots live there, one workspace lives here. */
+function conServer(opzioni: { muto?: boolean } = {}): Finte & { eseguibili: string[]; stato: { muto: boolean } } {
+  const f = finte()
+  const cli = demoCli(NOW) as Record<string, any>
+  const eseguibili: string[] = []
+  const stato = { muto: Boolean(opzioni.muto) }
+  const rifiuto = (messaggio: string, code = 'invalid_argument') => JSON.stringify({ ok: false, error: { code, message: messaggio } })
+  f.dip.posto = { sistema: 'linux', ambiente: {}, risorse: '/opt/orca-app/resources' }
+  f.dip.lancia = async (eseguibile, argomenti) => {
+    eseguibili.push(eseguibile)
+    f.lanci.push(argomenti)
+    const i = argomenti.indexOf('--environment')
+    const server = i >= 0 ? argomenti[i + 1] : ''
+    const chiave = argomenti.filter((a, n) => a !== '--json' && (i < 0 || (n !== i && n !== i + 1))).join(' ')
+    if (server) {
+      if (server !== 'hub') return rifiuto('Unknown Orca server in --environment ' + server)
+      if (stato.muto) throw Object.assign(new Error('Command failed: timed out'), { killed: true, signal: 'SIGTERM' })
+      if (chiave === 'orchestration worker-list') return JSON.stringify({ ok: true, result: { workers: [] } })
+      return chiave in cli ? JSON.stringify({ ok: true, result: cli[chiave] }) : rifiuto('unknown command')
+    }
+    // This machine's Orca: it lists the server's bots, and says which server it left out of `worktree ps`.
+    if (chiave === 'bot list') return JSON.stringify({ ok: true, result: { bots: cli[chiave].bots.map((b: any) => ({ ...b, server: { name: 'hub', on: 'hub' } })), unreachable: [] } })
+    if (chiave === 'worktree ps --limit 300')
+      return JSON.stringify({ ok: true, result: { worktrees: [{ workspaceKind: 'git', repo: 'Scratch', displayName: 'main', path: HOME + '/scratch', branch: 'refs/heads/main', status: 'inactive', agents: [] }], hostScope: { hostIds: ['local'], omittedHostSelectors: [{ hostId: 'runtime:hub-id', selector: '--environment hub' }] } } })
+    if (chiave === 'automations list') return JSON.stringify({ ok: true, result: { automations: [] } })
+    if (chiave === 'orchestration inbox --limit 40 --full') return JSON.stringify({ ok: true, result: { messages: [] } })
+    if (chiave === 'orchestration worker-list') return JSON.stringify({ ok: true, result: { workers: [] } })
+    return rifiuto('No bot named ' + argomenti[argomenti.indexOf('--bot') + 1])
+  }
+  return { ...f, eseguibili, stato }
+}
+const alServer = (f: Finte): string[][] => f.lanci.filter((a) => a.includes('--environment'))
+const senzaJson = (a: string[]): string => a.filter((x) => x !== '--json').join(' ')
+/** The pick of the «Paired servers» menu, as the plugin keeps it in its own storage. */
+const letti = (via: string) => ({ 'server.scelto': { via, nome: via === '*' ? '' : via } })
+
+test('paired servers are off until picked in the panel: nothing is asked of a server, and the menu knows which there are', async () => {
+  const f = conServer()
+  const { host, worker } = await monta(f)
+  const q = await worker.request('regia.aggiorna')
+  assert.deepEqual(alServer(f), [])
+  assert.equal(q.serverScelto, undefined)
+  assert.deepEqual(q.fonti.cli.server, [{ via: 'hub', nome: 'hub', letto: false, ok: false }])
+  // The bots of the server are listed, and nothing is asked about them: not on this computer either.
+  assert.equal(q.bot.length, 6)
+  assert.ok(q.bot.every((b: any) => b.server.via === 'hub' && b.item.length === 0))
+  assert.deepEqual([...new Set(f.lanci.map(senzaJson))].sort(), ['automations list', 'bot list', 'orchestration inbox --limit 40 --full', 'orchestration worker-list', 'worktree ps --limit 300'])
+  // A server that is not read is not a server that is silent.
+  const V = await import('../panel/viste.js')
+  assert.ok(!V.fonti(q, NOW).includes('not answering'))
+  const menu = V.panoramica(q, NOW, {})
+  assert.ok(menu.includes('data-server-scelto') && menu.includes('<option value="" selected>Paired servers: off</option>') && menu.includes('<option value="hub">Paired servers: hub</option>'), menu.slice(-600))
+  assert.ok(menu.includes('Off: only this computer is read'))
+  // No setting of the manifest turns it on.
+  assert.equal(Object.keys(host.data().storage).includes('server.scelto'), false)
+})
+
+test('on Orca without paired servers there is no menu and nothing new in the picture', async () => {
+  const f = finte()
+  const { worker } = await monta(f)
+  const q = await worker.request('regia.aggiorna')
+  assert.equal('server' in q.fonti.cli, false)
+  assert.equal('serverScelto' in q, false)
+  const V = await import('../panel/viste.js')
+  assert.ok(!V.panoramica(q, NOW, {}).includes('data-server-scelto'))
+})
+
+test('workspace board settings opt in to a named paired server and can turn reads off', async () => {
+  const f = conServer()
+  const a = await monta(f, { pairedServers: 'hub' })
+  const q = await a.worker.request('regia.aggiorna')
+  assert.deepEqual(q.serverScelto, { via: 'hub', nome: 'hub' })
+  assert.ok(alServer(f).length > 0)
+  await a.worker.deactivate()
+
+  const g = conServer()
+  const b = await monta(g, { pairedServers: '' }, letti('hub'))
+  const off = await b.worker.request('regia.aggiorna')
+  assert.equal(off.serverScelto, undefined)
+  assert.equal(alServer(g).length, 0)
+})
+
+test('worker, a paired server picked in the menu: its bots, workspaces, messages and automations are read from it and joined with this machine', async () => {
+  const f = conServer()
+  const { host, worker } = await monta(f)
+  await worker.request('regia.aggiorna')
+  // Only a server Orca names can be picked; anything else is refused and nothing changes.
+  for (const chiesta of [{ server: 'lab' }, { server: '--pairing-code' }, { server: 7 }, {}]) assert.ok((await worker.request('regia.server', chiesta)).errore, JSON.stringify(chiesta))
+  assert.equal('server.scelto' in host.data().storage, false)
+  assert.deepEqual(await worker.request('regia.server', { server: 'hub' }), { serverScelto: { via: 'hub', nome: 'hub' } })
+  assert.deepEqual(host.data().storage['server.scelto'], { via: 'hub', nome: 'hub' })
+  const q = await worker.request('regia.aggiorna')
+  assert.equal(q.fonti.cli.ok, true)
+  assert.deepEqual(q.fonti.cli.server, [{ via: 'hub', nome: 'hub', letto: true, ok: true }])
+  assert.deepEqual(q.serverScelto, { via: 'hub', nome: 'hub' })
+  // The bots come whole: items, chats and the agents they started, all asked of the server by bot id.
+  const solo = await (async () => {
+    const g = finte()
+    const m = await monta(g)
+    const r = await m.worker.request('regia.aggiorna')
+    await m.worker.deactivate()
+    return r
+  })()
+  attivo = worker
+  assert.deepEqual(q.bot.map((b: any) => [b.nome, b.item.length, b.worker.length, b.chat.length]), solo.bot.map((b: any) => [b.nome, b.item.length, b.worker.length, b.chat.length]))
+  assert.equal(q.coda.voci.length, solo.coda.voci.length)
+  assert.ok(q.coda.voci.every((v: any) => v.server.via === 'hub'))
+  assert.equal(q.messaggi.length, solo.messaggi.length)
+  assert.equal(q.automazioni.length, solo.automazioni.length)
+  // The workspaces of both places, each one knowing where it lives.
+  assert.equal(q.schede.length, solo.schede.length + 1)
+  assert.deepEqual(q.schede.filter((s: any) => !s.server).map((s: any) => s.progetto), ['Scratch'])
+  assert.ok(q.schede.filter((s: any) => s.server).every((s: any) => s.server === 'hub'))
+  assert.ok(alServer(f).length > 0 && alServer(f).every((a) => a[a.indexOf('--environment') + 1] === 'hub' && a.at(-1) === '--json'))
+  // Nothing about a bot of the server was asked of this computer.
+  assert.deepEqual(f.lanci.filter((a) => !a.includes('--environment') && a.includes('--bot')), [])
+  // Still only the fixed list of read commands, with the server's name as the only addition.
+  const ammessi = Object.values(COMANDI).map((c) => c.filter((a) => a !== '{bot}').join(' '))
+  for (const a of f.lanci) assert.ok(ammessi.includes(a.filter((x, n) => x !== '--json' && x !== '--environment' && a[n - 1] !== '--environment' && !/^[0-9a-f-]{36}$/.test(x)).join(' ')), a.join(' '))
+  assert.deepEqual(f.invii, [])
+  // On Linux the CLI is the first of the list of this system: nothing called plain `orca` was run.
+  assert.deepEqual([...new Set(f.eseguibili)], [eseguibiliCli('', HOME, f.dip.posto)[0]])
+  // Turned off again: this computer only, and what the server had leaves the picture.
+  assert.deepEqual(await worker.request('regia.server', { server: '' }), { serverScelto: null })
+  const prima = alServer(f).length
+  const spento = await worker.request('regia.aggiorna')
+  assert.equal(alServer(f).length, prima)
+  assert.deepEqual([spento.serverScelto, spento.schede.length, spento.coda.voci.length], [undefined, 1, 0])
+})
+
+test('every paired server: the pick is kept, and a server paired later is read too', async () => {
+  const f = conServer()
+  const { worker } = await monta(f, {}, letti('*'))
+  const q = await worker.request('regia.aggiorna')
+  assert.deepEqual(q.fonti.cli.server, [{ via: 'hub', nome: 'hub', letto: true, ok: true }])
+  assert.deepEqual(q.serverScelto, { via: '*', nome: '' })
+  const V = await import('../panel/viste.js')
+  assert.ok(V.panoramica(q, NOW, {}).includes('<option value="*" selected>Paired servers: every one</option>'))
+})
+
+test('a silent paired server is said, this computer still shows, and it is not asked again for a minute', async () => {
+  const f = conServer()
+  let ora = NOW
+  f.dip.adesso = () => ora
+  const mem = memoriaCli()
+  const giro = (opzioni: Record<string, unknown> = {}) => leggiCliAGiri(f.dip, '', mem, { tuttiGliItem: true, quanti: 99, server: 'hub', ...opzioni })
+  const prima = await giro({ tutto: true })
+  assert.deepEqual(prima.server!.map((s) => [s.via, s.ok, s.intero]), [['hub', true, true]])
+  const quanti = alServer(f).length
+  // It stops answering: one group of commands finds it silent, the rest of the round does not try.
+  f.stato.muto = true
+  ora += 4000
+  const muta = await giro()
+  const persi = alServer(f).length - quanti
+  assert.ok(persi >= 1 && persi <= 6, String(persi))
+  assert.deepEqual(muta.server!.map((s) => [s.ok, s.intero]), [[false, false]])
+  // What it had stays as it was last read, and this computer's own workspace is there.
+  assert.equal(muta.schede.length, prima.schede.length)
+  assert.deepEqual(muta.perBot, prima.perBot)
+  // For a minute nothing at all is asked of it.
+  for (const dopo of [4000, 20_000, 30_000]) {
+    ora += dopo
+    const g = await giro()
+    assert.deepEqual(g.server!.map((s) => s.ok), [false])
+  }
+  assert.equal(alServer(f).length, quanti + persi)
+  // A minute after it did not answer it is asked again; still silent, another minute.
+  ora += RIPROVA_SERVER_MS
+  await giro()
+  const poi = alServer(f).length
+  assert.ok(poi > quanti + persi)
+  ora += 4000
+  await giro()
+  assert.equal(alServer(f).length, poi)
+  // Refresh asks it anyway; it is back, and it is read at every round again.
+  f.stato.muto = false
+  ora += 4000
+  const tornata = await giro({ tutto: true })
+  assert.deepEqual(tornata.server!.map((s) => [s.ok, s.intero]), [[true, true]])
+  ora += 4000
+  await giro()
+  assert.ok(alServer(f).length > poi + 5)
+})
+
+test('worker, a paired server that does not answer is named in the header', async () => {
+  const f = conServer({ muto: true })
+  const { worker } = await monta(f, {}, letti('hub'))
+  const q = await worker.request('regia.aggiorna')
+  assert.equal(q.fonti.cli.ok, true)
+  assert.deepEqual(q.fonti.cli.server, [{ via: 'hub', nome: 'hub', letto: true, ok: false }])
+  assert.deepEqual(q.schede.map((s: any) => s.progetto), ['Scratch'])
+  assert.ok(alServer(f).length <= 6, String(alServer(f).length))
+  const V = await import('../panel/viste.js')
+  assert.ok(V.fonti(q, NOW).includes('Server hub is not answering'))
+})
+
+const QUILL = 'a0000000-0000-4000-8000-000000000099'
+/**
+ * This computer's demo bots, and one bot of the paired server `hub`, Quill, whose item asks a question. `nomi` changes
+ * its name or the way Orca names its server; `stato.muto` makes the server stop answering.
+ */
+function dueComputer(nomi: { bot?: string; server?: { name: string; on: string } } = {}) {
+  const f = finte()
+  const demo = f.dip.lancia
+  const cli = demoCli(NOW) as Record<string, any>
+  const server = nomi.server ?? { name: 'hub', on: 'hub' }
+  const nome = nomi.bot ?? 'Quill'
+  const sage = (cli[`bot item list --bot ${BOTS.sage.id}`].items as any[])[0]
+  const suo = { ...sage, uid: 'demo-q1', number: 61, title: 'Pick the cache size' }
+  // `senzaBot`: il server non ha bot. `aspetta`: la sua chat aspetta una risposta. `muto`: i comandi al server restano appesi. `assente`: come Orca 1.4.281 con un server che non risponde in
+  // tempo, `bot list` risponde senza i suoi bot e lo nomina in `unreachable`. `evento`: la domanda di Quill è un'altra.
+  const stato = { muto: false, assente: false, chiusa: false, evento: '', senzaBot: false, aspetta: false }
+  const casa = '/home/demo-server/.orca/bots/' + nome.toLowerCase()
+  const scheda = { workspaceKind: 'folder', repo: 'Bots', displayName: nome, bot: nome, path: casa, status: 'working', agents: [{ agentType: 'claude', state: 'working', address: 'term_on_server' }] }
+  f.dip.lancia = async (eseguibile, argomenti) => {
+    const i = argomenti.indexOf('--environment')
+    const dove = i >= 0 ? argomenti[i + 1] : ''
+    const c = argomenti.filter((a, n) => a !== '--json' && (i < 0 || (n !== i && n !== i + 1))).join(' ')
+    if (!dove) {
+      if (c === 'bot list') {
+        const suoi = stato.assente || stato.senzaBot ? [] : [{ id: QUILL, name: nome, agent: 'claude', paused: false, specialty: '', server }]
+        return JSON.stringify({ ok: true, result: { bots: [...cli[c].bots, ...suoi], unreachable: stato.assente ? [{ name: server.name }] : [] } })
+      }
+      if (c === 'worktree ps --limit 300') {
+        f.lanci.push(argomenti)
+        return JSON.stringify({ ok: true, result: { ...cli[c], hostScope: { hostIds: ['local'], omittedHostSelectors: [{ hostId: 'runtime:hub-id', selector: '--environment ' + server.on }] } } })
+      }
+      return demo(eseguibile, argomenti)
+    }
+    f.lanci.push(argomenti)
+    if (dove !== server.on) throw new Error('Unknown Orca server ' + dove)
+    if (stato.muto) throw Object.assign(new Error('Command failed'), { killed: true, signal: 'SIGTERM' })
+    const result =
+      c === `bot item list --bot ${QUILL}` ? { items: stato.chiusa ? [] : [stato.evento ? { ...suo, question: { ...suo.question, eventId: stato.evento } } : suo] }
+      : c === `bot work list --bot ${QUILL}` ? { workspaces: [] }
+      : c === `bot chats --bot ${QUILL}` ? { chats: [] }
+      : c === 'bot item show 61' ? { item: { ...suo, owner: { botId: QUILL, name: nome } }, events: [] }
+      : c === 'worktree ps --limit 300' ? { worktrees: [stato.aspetta ? { ...scheda, agents: [{ ...scheda.agents[0], state: 'waiting' }] } : scheda] }
+      : c === 'automations list' ? { automations: [] }
+      : c === 'orchestration inbox --limit 40 --full' ? { messages: [] }
+      : c === 'orchestration worker-list' ? { workers: [] }
+      : null
+    if (!result) return JSON.stringify({ ok: false, error: { code: 'invalid_argument', message: 'No such thing on the server' } })
+    return JSON.stringify({ ok: true, result })
+  }
+  const mandate: string[][] = []
+  const manda = f.dip.lanciaCon
+  f.dip.lanciaCon = async (e, a, ingresso) => {
+    mandate.push(a)
+    return manda(e, a, ingresso)
+  }
+  return { ...f, stato, mandate, casa }
+}
+const CLIC = { item: `${QUILL}:demo-q1`, evento: 'ev-s6', q: 0, o: 1 }
+const quill = { id: QUILL, name: 'Quill' }
+
+test('a choice on an item of a server bot is read and sent on that server, once', async () => {
+  const f = dueComputer()
+  const { host, worker } = await monta(f, {}, { ...scelto(quill), ...letti('hub') })
+  const q = await worker.request('regia.aggiorna')
+  const voce = q.coda.voci.find((v: any) => v.uid === CLIC.item)
+  assert.deepEqual(voce.server, { nome: 'hub', via: 'hub' })
+  assert.equal((await worker.request('regia.scelta', CLIC)).stato, 'inviata')
+  // The item is read again on the server, and the message goes out there, into the item's chat.
+  assert.ok(f.lanci.some((a) => senzaJson(a) === 'bot item show 61 --environment hub'))
+  assert.equal(f.mandate.length, 1)
+  assert.deepEqual(f.mandate[0].slice(-3), ['--environment', 'hub', '--json'])
+  assert.ok(f.mandate[0].includes('--item') && f.mandate[0].includes(`bot:${QUILL}`))
+  assert.deepEqual(host.data().storage['scelte.inviate'], { [`${CLIC.item}:ev-s6:0`]: { o: 1, quando: NOW, server: 'hub' } })
+  assert.deepEqual(await worker.request('regia.scelta', CLIC), { stato: 'inviata', o: 1, quando: NOW, gia: true })
+  assert.equal(f.mandate.length, 1)
+})
+
+test('a choice never crosses computers: an item of a server is not sent to a bot here, nor one of here to a bot there', async () => {
+  // The menu has a bot of this computer, the item is on the server.
+  const f = dueComputer()
+  const a = await monta(f, {}, { ...scelto(BOTS.atlas), ...letti('hub') })
+  await a.worker.request('regia.aggiorna')
+  const uno = await a.worker.request('regia.scelta', CLIC)
+  assert.equal(uno.stato, 'errore')
+  assert.match(uno.motivo, /on the paired server “hub” and “Atlas” is on this computer.*Nothing was sent\./)
+  assert.deepEqual([f.mandate.length, f.lanci.filter((x) => x.includes('show')).length], [0, 0])
+  await a.worker.deactivate()
+  // The menu has the server's bot, the item is on this computer.
+  const g = dueComputer()
+  const b = await monta(g, {}, { ...scelto(quill), ...letti('hub') })
+  await b.worker.request('regia.aggiorna')
+  const due = await b.worker.request('regia.scelta', DODICI)
+  assert.equal(due.stato, 'errore')
+  assert.match(due.motivo, /on this computer and “Quill” is on the paired server “hub”/)
+  assert.deepEqual([g.mandate.length, g.lanci.filter((x) => x.includes('show')).length], [0, 0])
+  // A bot of this computer still gets this computer's items, with no server in the command.
+  await b.worker.request('regia.botScelte', { bot: BOTS.atlas.id })
+  assert.equal((await b.worker.request('regia.scelta', DODICI)).stato, 'inviata')
+  assert.ok(!g.mandate[0].includes('--environment'))
+})
+
+test('a choice sent to a server is not forgotten while that server is silent or switched off', async () => {
+  const f = dueComputer()
+  let ora = NOW
+  f.dip.adesso = () => ora
+  const { host, worker } = await monta(f, {}, { ...scelto(quill), ...letti('hub') })
+  const chiave = `${CLIC.item}:ev-s6:0`
+  await worker.request('regia.aggiorna')
+  assert.equal((await worker.request('regia.scelta', CLIC)).stato, 'inviata')
+  // Switched off: its items leave the queue, the memory of the choice stays.
+  await worker.request('regia.server', { server: '' })
+  ora += 5000
+  const spento = await worker.request('regia.aggiorna')
+  assert.equal(spento.coda.voci.some((v: any) => v.uid === CLIC.item), false)
+  assert.ok(chiave in (host.data().storage['scelte.inviate'] as object))
+  // A click that was already on screen sends nothing.
+  assert.notEqual((await worker.request('regia.scelta', CLIC)).stato, 'inviata')
+  // Switched on again while it is silent: nothing is forgotten either.
+  f.stato.muto = true
+  await worker.request('regia.server', { server: 'hub' })
+  ora += 5000
+  await worker.request('regia.aggiorna')
+  assert.ok(chiave in (host.data().storage['scelte.inviate'] as object))
+  // It answers again, with the same question: a click sends nothing more.
+  f.stato.muto = false
+  ora += 5000
+  await worker.request('regia.aggiorna')
+  assert.deepEqual(await worker.request('regia.scelta', CLIC), { stato: 'inviata', o: 1, quando: NOW, gia: true })
+  assert.equal(f.mandate.length, 1)
+  // It answers, but this computer's `bot list` leaves its bots out for a while: its bots stay, and the memory too.
+  f.stato.assente = true
+  ora += 5000
+  const assente = await worker.request('regia.aggiorna')
+  assert.equal(assente.coda.voci.some((v: any) => v.uid === CLIC.item), true)
+  assert.ok(chiave in (host.data().storage['scelte.inviate'] as object))
+  // The worker restarts while it is left out: there is nothing to keep on screen, and the memory stays then too.
+  const salvato = structuredClone(host.data().storage)
+  await worker.deactivate()
+  const g = dueComputer()
+  g.dip.adesso = () => ora
+  g.stato.assente = true
+  const poi = await monta(g, {}, salvato)
+  const senza = await poi.worker.request('regia.aggiorna')
+  assert.equal(senza.coda.voci.some((v: any) => v.uid === CLIC.item), false)
+  assert.ok(chiave in (poi.host.data().storage['scelte.inviate'] as object))
+  // Once the server was read whole and the question is gone, the choice is forgotten.
+  g.stato.assente = false
+  g.stato.chiusa = true
+  ora += 70_000
+  await poi.worker.request('regia.aggiorna')
+  assert.equal(chiave in (poi.host.data().storage['scelte.inviate'] as object), false)
+})
+
+/** A round by time, as the panel gets them, not the Refresh button: the last timer booked fires. */
+async function giroATempo(f: Finte, worker: { request: (r: any) => Promise<any> }): Promise<any> {
+  f.timer.at(-1)!.fn()
+  await new Promise((r) => setTimeout(r, 40))
+  return worker.request('regia.quadro')
+}
+
+test('a server that stops answering keeps its bots and their queue on screen, marked, and is read again as soon as Orca finds it', async () => {
+  const f = dueComputer()
+  let ora = NOW
+  f.dip.adesso = () => ora
+  const { host, worker } = await monta(f, {}, { ...scelto(quill), ...letti('hub') })
+  const V = await import('../panel/viste.js')
+  const suo = (q: any) => q.bot.find((b: any) => b.id === QUILL)
+  const voce = (q: any) => q.coda.voci.some((v: any) => v.uid === CLIC.item)
+  const viste = (q: any): string => V.coda(q, ora, {}) + V.panoramica(q, ora, {})
+  const sano = await worker.request('regia.aggiorna')
+  assert.deepEqual([sano.bot.length, suo(sano).item.length, voce(sano)], [7, 1, true])
+  assert.ok(!viste(sano).includes('not updated'))
+  for (const volta of [1, 2]) {
+    // Orca leaves the server's bots out of `bot list`, and its commands hang.
+    f.stato.muto = f.stato.assente = true
+    for (const dopo of [5000, 5000]) {
+      ora += dopo
+      const q = await giroATempo(f, worker)
+      assert.deepEqual([q.bot.length, suo(q)?.item.length, voce(q)], [7, 1, true], `silent, ${volta}`)
+      assert.equal(suo(q).sessione.percorso, f.casa)
+      assert.deepEqual(q.fonti.cli.server, [{ via: 'hub', nome: 'hub', letto: true, ok: false }])
+      assert.ok(V.fonti(q, ora).includes('Server hub is not answering'))
+      assert.ok(V.coda(q, ora, {}).includes('not updated') && V.panoramica(q, ora, {}).includes('not updated'))
+    }
+    // A click on what is kept reads the item on the server first: it does not answer, and nothing is sent.
+    assert.equal((await worker.request('regia.scelta', CLIC)).stato, 'errore')
+    assert.equal(f.mandate.length, 0)
+    // Back within the minute: asked at once, read, and no longer marked.
+    f.stato.muto = f.stato.assente = false
+    const prima = alServer(f).length
+    ora += 5000
+    const tornato = await giroATempo(f, worker)
+    assert.ok(alServer(f).length > prima, `asked again at once, ${volta}`)
+    assert.deepEqual([suo(tornato).item.length, voce(tornato), tornato.fonti.cli.server[0].ok], [1, true, true])
+    assert.ok(!viste(tornato).includes('not updated'))
+  }
+  // The question was there all along: nothing new to say.
+  assert.equal(host.callsOf('notifications.show').length, 0)
+  // A server that Orca still lists but whose commands hang is left alone for its minute, as before.
+  f.stato.muto = true
+  ora += 5000
+  await giroATempo(f, worker)
+  const persi = alServer(f).length
+  ora += 5000
+  assert.ok(viste(await giroATempo(f, worker)).includes('not updated'))
+  assert.equal(alServer(f).length, persi)
+})
+
+test('the same question of a server does not notify again when the server is switched off and on from the menu', async () => {
+  const f = dueComputer()
+  let ora = NOW
+  f.dip.adesso = () => ora
+  const a = await monta(f, {}, letti('hub'))
+  const avvisi = (m: typeof a) => m.host.callsOf('notifications.show').length
+  // The first run takes note of what is there.
+  await a.worker.request('regia.aggiorna')
+  assert.equal(avvisi(a), 0)
+  for (const server of ['', 'hub', '', 'hub']) {
+    await a.worker.request('regia.server', { server })
+    ora += 5000
+    await a.worker.request('regia.aggiorna')
+  }
+  assert.equal(avvisi(a), 0, 'switched off and on')
+})
+
+test('a worker that restarts while a server is silent does not notify its questions again when it is back, only new ones', async () => {
+  const f = dueComputer()
+  let ora = NOW
+  f.dip.adesso = () => ora
+  const a = await monta(f, {}, letti('hub'))
+  const avvisi = (m: typeof a) => m.host.callsOf('notifications.show').length
+  await a.worker.request('regia.aggiorna')
+  // The worker restarts while the server does not answer: there is nothing to keep, and the question comes back later.
+  const salvato = structuredClone(a.host.data().storage)
+  await a.worker.deactivate()
+  const g = dueComputer()
+  g.dip.adesso = () => ora
+  g.stato.muto = g.stato.assente = true
+  const b = await monta(g, {}, salvato)
+  for (const dopo of [5000, 5000]) {
+    ora += dopo
+    await b.worker.request('regia.aggiorna')
+  }
+  g.stato.muto = g.stato.assente = false
+  ora += 70_000
+  const q = await b.worker.request('regia.aggiorna')
+  assert.ok(q.coda.voci.some((v: any) => v.uid === CLIC.item))
+  assert.equal(avvisi(b), 0, 'back after a restart')
+  // A new question of the same bot does notify, once.
+  g.stato.evento = 'ev-new'
+  for (const dopo of [5000, 5000]) {
+    ora += dopo
+    await b.worker.request('regia.aggiorna')
+  }
+  assert.equal(avvisi(b), 1)
+  // Answered while the server is read whole, then asked again: new again.
+  g.stato.chiusa = true
+  ora += 5000
+  await b.worker.request('regia.aggiorna')
+  g.stato.chiusa = false
+  ora += 5000
+  await b.worker.request('regia.aggiorna')
+  assert.equal(avvisi(b), 2)
+})
+
+test('a chat of a server that waits again notifies again, also on a server with no bot', async () => {
+  const f = dueComputer()
+  let ora = NOW
+  f.dip.adesso = () => ora
+  f.stato.senzaBot = true
+  const a = await monta(f, {}, letti('hub'))
+  const avvisi = () => a.host.callsOf('notifications.show').length
+  const giro = async (dopo = 5000) => {
+    ora += dopo
+    return a.worker.request('regia.aggiorna')
+  }
+  await giro()
+  f.stato.aspetta = true
+  await giro()
+  assert.equal(avvisi(), 1)
+  // The server goes silent while the chat waits, then answers: the same wait, nothing to say.
+  f.stato.muto = true
+  await giro()
+  f.stato.muto = false
+  await giro(70_000)
+  assert.equal(avvisi(), 1)
+  // Answered, then waiting again: new.
+  f.stato.aspetta = false
+  await giro()
+  f.stato.aspetta = true
+  await giro()
+  assert.equal(avvisi(), 2)
+})
+
+test('a click on something of a server opens it on that server, or opens nothing', async () => {
+  const f = dueComputer()
+  // The same path on this computer and on the server, and the server's own tab.
+  const workspaces = [{ id: 'qui', kind: 'folder', name: 'x', path: f.casa, branch: null, hostId: 'local' }, { id: 'sul-server', kind: 'folder', name: 'x', path: f.casa, branch: null, hostId: 'runtime:hub-id' }]
+  const monta2 = async (elenco: unknown[], storage: Record<string, unknown>) => {
+    const host = mockHost({ results: { 'workspace.list': { workspaces: elenco, truncated: false }, 'terminal.focus': { focused: false }, 'workspace.open': { opened: true }, 'commands.run': { ran: true }, 'notifications.show': { delivered: true }, 'statusBar.update': { ok: true } }, settings: {}, storage })
+    const worker = await mountWorker({ default: (orca: any) => avvia(orca, f.dip), deactivate }, { host, events: ['agent.status.changed', 'workspace.changed', 'workspace.created', 'workspace.removed'], commands: ['open-board'] })
+    attivo = worker
+    return { host, worker }
+  }
+  const a = await monta2(workspaces, letti('hub'))
+  const q = await a.worker.request('regia.aggiorna')
+  const lui = q.bot.find((b: any) => b.nome === 'Quill')
+  const V = await import('../panel/viste.js')
+  const bersaglio = V.chatDi(lui)
+  assert.deepEqual(bersaglio, { percorso: f.casa, terminale: null, server: 'hub' })
+  assert.ok(V.panoramica(q, NOW, {}).includes('&quot;server&quot;:&quot;hub&quot;'))
+  assert.deepEqual(await a.worker.request('regia.apri', bersaglio), { aperto: true, come: 'scheda' })
+  assert.deepEqual(a.host.callsOf('workspace.open').at(-1), { workspaceId: 'sul-server' })
+  // A target of this computer with the same path opens this computer's tab.
+  assert.equal((await a.worker.request('regia.apri', { percorso: f.casa, terminale: null })).aperto, true)
+  assert.deepEqual(a.host.callsOf('workspace.open').at(-1), { workspaceId: 'qui' })
+  await a.worker.deactivate()
+  // Only this computer's tab is there: the server's target opens nothing, and a local one never opens the server's.
+  const b = await monta2([workspaces[0]], letti('hub'))
+  await b.worker.request('regia.aggiorna')
+  assert.equal((await b.worker.request('regia.apri', bersaglio)).aperto, false)
+  assert.equal(b.host.callsOf('workspace.open').length, 0)
+  await b.worker.deactivate()
+  const c = await monta2([workspaces[1]], letti('hub'))
+  await c.worker.request('regia.aggiorna')
+  assert.equal((await c.worker.request('regia.apri', { percorso: f.casa, terminale: null })).aperto, false)
+  assert.equal(c.host.callsOf('workspace.open').length, 0)
+  await c.worker.deactivate()
+  // Servers off, or a name that cannot be a server: nothing is opened.
+  const d = await monta2(workspaces, {})
+  await d.worker.request('regia.aggiorna')
+  for (const x of [bersaglio, { ...bersaglio, server: '--help' }]) assert.equal((await d.worker.request('regia.apri', x)).aperto, false)
+  assert.equal(d.host.callsOf('workspace.open').length, 0)
+})
+
+test('a server is asked by the name Orca gives, accents and spaces included; a name that is not one is never used', async () => {
+  const f = dueComputer({ server: { name: 'Büro Mac', on: 'Büro Mac' } })
+  const g = await leggiCliAGiri(f.dip, '', memoriaCli(), { tutto: true, server: '*' })
+  assert.equal(g.perBot[QUILL].item.items.length, 1)
+  assert.ok(f.lanci.some((a) => senzaJson(a) === `bot item list --bot ${QUILL} --environment Büro Mac`))
+  for (const on of ['--pairing-code', "a'b", 'a"b', 'a\\b', 'local', ' hub', 'hub ', 'a\nb', '']) {
+    assert.equal(serverDi({ server: { name: 'x', on } })!.via, null, JSON.stringify(on))
+    assert.throws(() => argomentiDi('schede', undefined, on || ' '))
+    const h = dueComputer({ server: { name: 'x', on } })
+    const letto = await leggiCliAGiri(h.dip, '', memoriaCli(), { tutto: true, server: '*' })
+    // Its bot is listed with nothing about it: it is not read from this computer by mistake.
+    assert.ok(letto.bots.some((b: any) => b.id === QUILL))
+    assert.equal(letto.perBot[QUILL], undefined, JSON.stringify(on))
+    assert.equal(h.lanci.some((a) => a.includes(QUILL)), false, JSON.stringify(on))
+  }
+  assert.equal(serverDi({ name: 'here' }), null)
+})
+
+test('a bot of a server with the same name as one here keeps its own workspaces, face and queue', async () => {
+  const f = dueComputer({ bot: 'Atlas' })
+  const { worker } = await monta(f, {}, letti('hub'))
+  const q = await worker.request('regia.aggiorna')
+  const qui = q.bot.find((b: any) => b.id === BOTS.atlas.id), la = q.bot.find((b: any) => b.id === QUILL)
+  assert.deepEqual([qui.nome, la.nome], ['Atlas', 'Atlas (hub)'])
+  assert.equal(la.sessione.percorso, f.casa)
+  assert.notEqual(qui.sessione.percorso, f.casa)
+  // The face of the local bot.json stays with the local bot.
+  assert.deepEqual([la.foto, la.emoji, la.fotoSua], [null, null, null])
+  // Two avatars in the Office, and each queue entry knows whose it is.
+  assert.equal(q.progetti.flatMap((p: any) => p.agenti).filter((a: any) => a.bot && a.nome.startsWith('Atlas')).length, 2)
+  assert.deepEqual(q.coda.voci.filter((v: any) => v.bot === 'Atlas (hub)').map((v: any) => v.uid), [CLIC.item])
 })
 
 // ---------- the panel never trusts a text it shows ----------
@@ -755,7 +1932,7 @@ test('the status bar opens the standalone board without sidebar, editor or addit
   const m = JSON.parse(readFileSync(new URL('../orca-plugin.json', import.meta.url), 'utf8'))
   assert.equal(m.execution, 'trusted-worker')
   assert.deepEqual(m.capabilities.map((c: { kind: string }) => c.kind).sort(), ['agent:read', 'notifications:show', 'settings:own', 'storage:own', 'workspace:read', 'workspace:write'])
-  assert.deepEqual(m.contributes.settings.map((x: { key: string }) => x.key), ['queueBot', 'titleFormat', 'laneOrder', 'animations', 'notifications', 'refreshSeconds', 'expectedBots', 'stateFile', 'orcaCli'])
+  assert.deepEqual(m.contributes.settings.map((x: { key: string }) => x.key), ['queueBot', 'titleFormat', 'laneOrder', 'animations', 'notifications', 'refreshSeconds', 'expectedBots', 'stateFile', 'pairedServers', 'orcaCli'])
   assert.deepEqual(Object.keys(m.contributes).sort(), ['commands', 'events', 'settings', 'statusBarItems'])
   assert.deepEqual(m.contributes.statusBarItems.map((x: { command: string }) => x.command), ['open-board'])
   assert.deepEqual(m.contributes.commands, [{ id: 'open-board', title: 'Regia: Open dashboard', when: 'workspace' }])
@@ -857,7 +2034,9 @@ test('the status command starts one local board, serves snapshots from memory, a
   assert.equal(shell.status, 200)
   assert.match(shell.headers.get('Content-Security-Policy') ?? '', /frame-ancestors 'none'/)
   assert.match(await shell.text(), /src="\.\/regia\.js"/)
-  assert.equal((await fetch(url.origin + '/board.js')).status, 200)
+  for (const module of ['board.js', 'contesto.js', 'edizione.js']) {
+    assert.equal((await fetch(url.origin + '/' + module)).status, 200)
+  }
   const endpoint = url.origin + '/snapshot'
   const headers = bearer(tab.secret)
   assert.equal((await fetch(endpoint)).status, 401)
@@ -1180,4 +2359,27 @@ test('choices: a question that changed in Orca, or a request that is not well fo
   for (const chiesta of [{ ...DODICI, evento: 'ev-old' }, { ...DODICI, o: 5 }, { ...DODICI, item: `${ATLAS}:demo-404` }]) assert.equal((await worker.request('regia.scelta', chiesta)).stato, 'cambiata', JSON.stringify(chiesta))
   for (const chiesta of [null, 'x', { ...DODICI, item: '--to' }, { ...DODICI, q: '0' }, { ...DODICI, o: 1.5 }]) assert.equal((await worker.request('regia.scelta', chiesta as any)).stato, 'errore', JSON.stringify(chiesta))
   assert.equal(f.invii.length, 0)
+})
+
+test('the state file in the README is one the plugin reads, context window included', () => {
+  const readme = readFileSync(new URL('../README.md', import.meta.url), 'utf8')
+  const esempio = JSON.parse(/### The optional state file[\s\S]*?```json\n([\s\S]*?)\n```/.exec(readme)![1])
+  const ora = Date.parse(esempio.aggiornato) + 2000
+  const q = quadro({}, { adesso: ora, motore: { parte: normaMotore(esempio, parte().bot, HOME), errore: null }, motoreSpento: false })
+  assert.equal(q.fonti.motore.ok, true)
+  const a = q.progetti.flatMap((p) => p.agenti)
+  assert.deepEqual(a.map((x) => [x.nome, x.stato, x.agente, x.modello, x.sforzo, x.contesto, x.finestra, x.contestoPct, x.daSecondi, x.terminale, x.inOrca]), [['Rate limits: middleware and tests', 'al lavoro', 'Claude Code', 'opus-5-5', 'high', 656000, 1000000, 66, 540, 'term_demo_rate', true]])
+  // Every field the table names is one the code reads, and no other is needed.
+  const sorgente = readFileSync(new URL('./norma.ts', import.meta.url), 'utf8')
+  const tabella = /#### What the file holds([\s\S]*?)An example/.exec(readme)![1]
+  const campi = [...tabella.matchAll(/^\| ((?:`\w+`(?:, )?)+) \|/gm)].flatMap((m) => [...m[1].matchAll(/`(\w+)`/g)].map((x) => x[1]))
+  assert.ok(campi.includes('contesto') && campi.includes('finestra') && campi.length > 15, campi.join(' '))
+  for (const c of campi) assert.ok(new RegExp(`[.?]${c}\\b`).test(sorgente), c)
+  for (const c of Object.keys(esempio.progetti[0].agenti[0])) assert.ok(campi.includes(c), c)
+})
+
+test('a context window needs both numbers, above zero: otherwise it is missing, and nothing is made up', () => {
+  const con = (contesto: unknown, finestra: unknown) => normaMotore({ aggiornato: NOW, progetti: [{ nome: 'x', agenti: [{ nome: 'a', contesto, finestra }] }] }, []).progetti[0].agenti[0]
+  assert.deepEqual([con(500_000, 1_000_000), con(1, 3)].map((a) => a.contestoPct), [50, 33])
+  for (const [c, f] of [[undefined, undefined], [500, undefined], [undefined, 500], [0, 500], [500, 0], [-1, 500], ['500', 1000], [null, null], [500, 'x']]) assert.equal(con(c, f).contestoPct, null, JSON.stringify([c, f]))
 })

@@ -1,13 +1,19 @@
 // Le viste del pannello (con le foto profilo e le icone dei bot) come funzioni pure: dal quadro
 // del worker a stringhe HTML. Niente DOM e niente `orca` qui dentro: così si provano con `orca plugin test`.
+import { EDIZIONE } from './edizione.js'
+import * as CTX from './contesto.js'
 import { T } from './testi.js'
-import { MARCHI } from './marchi/elenco.js'
+import { MARCHI as MARCHI_DI_TUTTI, NOMI_CLI } from './marchi/elenco.js'
 
 /**
- * Le mascotte che il plugin porta con sé: nessuna. Quella di un bot arriva dal worker, che la legge
+ * Le mascotte che il plugin porta con sé: nessuna, di suo. Quella di un bot arriva dal worker, che la legge
  * dall'Orca di chi usa il plugin, e si mostra come un'immagine sua (vedi `ritratto`).
  */
-export const MASCOTTE = []
+export const MASCOTTE = EDIZIONE.mascotte || []
+export const MARCHI = { ...MARCHI_DI_TUTTI, ...EDIZIONE.marchi }
+const { ctxDi, numeroCtx } = CTX
+/** La vista Context: i bot e gli agenti dal contesto più pieno. C'è se il file di stato porta il dato (contesto.js). */
+export const { contesto } = CTX
 
 export const e = (t) => String(t ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]))
 
@@ -19,13 +25,15 @@ export const durata = (s) => {
   if (s < 129600) return Math.round(s / 3600) + T.tempo.unit.h
   return Math.round(s / 86400) + T.tempo.unit.d
 }
-const fa = (ms, ora) => (ms ? T.tempo.ago(durata((ora - ms) / 1000)) : '')
+export const fa = (ms, ora) => (ms ? T.tempo.ago(durata((ora - ms) / 1000)) : '')
 /** L'ora di un istante, «10:53», nel fuso della macchina. */
 export const oraDi = (ms) => {
   const d = new Date(ms)
   return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`
 }
 /** Il segno di un dato dell'ultimo file di stato, che ora è fermo: c'è ancora, ma non è aggiornato. */
+/** Di un server abbinato che non risponde restano a schermo gli ultimi dati letti: il bot e le sue voci lo dicono. */
+const vecchioSu = (x) => (x?.server?.vecchio ? `<span class="non-agg" title="${e(T.server.lastRead(x.server.nome))}">${T.server.old}</span>` : '')
 const nonAggiornato = (quando) => `<span class="non-agg" title="${T.fermo.lastValue}">${quando ? T.fermo.notUpdatedSince(oraDi(quando)) : T.fermo.notUpdated}</span>`
 const tra = (ms, ora) => (ms ? (ms >= ora ? T.tempo.in(durata((ms - ora) / 1000)) : T.tempo.late) : '')
 const due = (n) => String(n).padStart(2, '0')
@@ -45,7 +53,7 @@ export const regola = (r) => {
 const CHIAVE = { 'al lavoro': 'lavoro', 'aspetta te': 'aspetta', finito: 'finito', errore: 'errore', fermo: 'fermo', previsto: 'previsto' }
 // Glifi da terminale: il lavoro gira (/ - \\ |), il resto è un carattere fermo.
 const SEGNI = { lavoro: '/', aspetta: '⚠\uFE0E', finito: '✓', errore: '✗', fermo: '·', previsto: '◌' }
-const chiave = (s) => CHIAVE[s] || 'fermo'
+export const chiave = (s) => CHIAVE[s] || 'fermo'
 const segno = (k) => `<span class="segno c-${k}${k === 'lavoro' ? ' gira' : ''}" aria-hidden="true">${SEGNI[k]}</span>`
 /** La barra del design system: piena fin dove serve, tratteggiata nel resto. Senza stili in linea. */
 const barra = (pct, classe = '') => `<svg class="barra-v ${classe}" viewBox="0 0 100 9" preserveAspectRatio="none" aria-hidden="true"><rect width="${Math.max(0, Math.min(100, pct))}" height="9"/></svg>`
@@ -55,15 +63,17 @@ const PAROLE = { 'al lavoro': T.stato.working, 'aspetta te': T.stato.waitingOnYo
 export const dici = (s) => PAROLE[s] || s
 const stato = (nome, testo) => `<span class="stato ${chiave(nome)}">${segno(chiave(nome))}${e(testo || dici(nome))}</span>`
 const STATO_ITEM = { needs_you: ['aspetta te', T.stato.waitingOnYou], in_progress: ['al lavoro', T.stato.inProgress], done: ['finito', T.stato.closed], closed: ['finito', T.stato.closed], blocked: ['errore', T.stato.blocked], snoozed: ['fermo', T.stato.snoozed], planned: ['previsto', T.stato.planned] }
-const plurale = (n, uno, molti) => `${n} ${n === 1 ? uno : molti}`
+export const plurale = (n, uno, molti) => `${n} ${n === 1 ? uno : molti}`
 
 /** Una spiegazione lunga: resta a un clic, chiusa, invece di occupare la pagina con un paragrafo grigio. */
-const comeSiLegge = (testo) => `<details class="nota"><summary>${T.howToRead}</summary><p>${testo}</p></details>`
+export const comeSiLegge = (testo) => `<details class="nota"><summary>${T.howToRead}</summary><p>${testo}</p></details>`
 
+/** Il bersaglio di un clic: la cartella, il terminale e, se la cosa sta su un server abbinato, quel server. */
+const doveVa = (b) => ({ percorso: b.percorso || null, terminale: b.terminale || null, ...(b.server ? { server: b.server } : {}) })
 /** Attributi di un elemento che, cliccato, porta Orca su una scheda o un terminale. */
 const apri = (bersaglio) =>
   bersaglio && (bersaglio.percorso || bersaglio.terminale)
-    ? ` data-apri="${e(JSON.stringify({ percorso: bersaglio.percorso || null, terminale: bersaglio.terminale || null }))}" title="${T.openInOrca}"`
+    ? ` data-apri="${e(JSON.stringify(doveVa(bersaglio)))}" title="${T.openInOrca}"`
     : ''
 
 // ---------- interattività: in sola lettura, tranne le scelte della coda (data-scelta) ----------
@@ -73,17 +83,18 @@ const apri = (bersaglio) =>
 // (cambia vista), data-voce (apre e chiude la domanda di una voce della coda), data-corsia (richiude una
 // corsia), data-filtro-coda e data-filtro-progetto (i filtri della coda), data-scelta (un'opzione di una
 // domanda della coda: la manda al bot del menu «Send choices to», o copia e apre la chat), data-bot-scelte
-// (quel menu: sceglie il bot, non manda niente). data-info è il riquadro che compare
+// (quel menu: sceglie il bot, non manda niente), data-server-scelto (il menu «Paired servers»: quali server
+// abbinati leggere). data-info è il riquadro che compare
 // al passaggio del mouse e col fuoco da tastiera: la prima riga è il titolo.
-const bersaglio = (b) => e(JSON.stringify({ percorso: b.percorso || null, terminale: b.terminale || null }))
-const azApri = (b, ripiego = '') => (b && (b.percorso || b.terminale) ? ` data-apri="${bersaglio(b)}"${ripiego ? ` data-ripiego="${e(ripiego)}"` : ''}` : ripiego ? ` data-vai="${e(ripiego)}"` : '')
+const bersaglio = (b) => e(JSON.stringify(doveVa(b)))
+export const azApri = (b, ripiego = '') => (b && (b.percorso || b.terminale) ? ` data-apri="${bersaglio(b)}"${ripiego ? ` data-ripiego="${e(ripiego)}"` : ''}` : ripiego ? ` data-vai="${e(ripiego)}"` : '')
 const azVai = (dove) => ` data-vai="${e(dove)}"`
 const azVista = (vista, stato) => ` data-vista="${vista}"${stato === undefined ? '' : ` data-stato="${e(stato)}"`}`
-const info = (...righe) => ` data-info="${e(righe.flat().filter(Boolean).join('\n'))}"`
+export const info = (...righe) => ` data-info="${e(righe.flat().filter(Boolean).join('\n'))}"`
 /** Un elemento del diagramma che si preme: col mouse, oppure con Tab e Invio. */
 const premibile = (chiaveFuoco, etichetta) => ` role="button" tabindex="0" data-k="${e(chiaveFuoco)}" aria-label="${e(etichetta)}"`
 /** La chat di un bot è la sua casa (~/.orca/bots/<nome>) come spazio di lavoro di Orca. */
-const chatDi = (b) => (b && b.sessione && b.sessione.percorso ? { percorso: b.sessione.percorso, terminale: null } : null)
+export const chatDi = (b) => (b && b.sessione && b.sessione.percorso ? { percorso: b.sessione.percorso, terminale: null, ...(b.server?.via ? { server: b.server.via } : {}) } : null)
 
 // ---------- intestazione: un avviso solo quando una fonte è ferma ----------
 /**
@@ -110,7 +121,10 @@ export function fonti(q, ora) {
   const eta = Math.max(0, Math.round((ora - q.quando) / 1000))
   if (eta > 30) righe.push(T.fonti.notUpdating(fa(q.quando, ora)))
   if (!f.cli.ok) righe.push(f.cli.quando ? T.fonti.botsCliStale(fa(f.cli.quando, ora)) : f.motore.spento ? T.fonti.botsCliDown : T.fonti.botsCliOnlyState)
-  return motoreFermo(q, ora) + righe.map((t) => `<span class="fonte guasto">${segno('errore')}<span>${e(t)}</span></span>`).join('')
+  // Un server abbinato acceso nel menu che non risponde si segnala: quello che ha resta com'era.
+  if (f.cli.ok) for (const s of f.cli.server ?? []) if (s.letto && !s.ok) righe.push(T.fonti.serverSilent(s.nome))
+  const avvisi = f.cli.ok && f.cli.parziale ? [T.fonti.botsPartial(fa(f.cli.parziale.da, ora), f.cli.parziale.secondi)] : []
+  return motoreFermo(q, ora) + righe.map((t) => `<span class="fonte guasto">${segno('errore')}<span>${e(t)}</span></span>`).join('') + avvisi.map((t) => `<span class="fonte avviso">${segno('aspetta')}<span>${e(t)}</span></span>`).join('')
 }
 
 /** Di chi è la coda, a parole e già protetta per l'HTML: «Atlas's queue», oppure «the queue» quando è di tutti i bot. */
@@ -136,7 +150,7 @@ export function inSandbox(q) {
   const perAgente = new Map(), perBot = new Map(), sciolte = [], deiBot = []
   if (vive.length) {
     const tutti = q.progetti.flatMap((p) => p.agenti.map((a) => ({ a, chiave: chiaveAgente(a, p.nome) })))
-    const botDa = (nome) => (lisciaNome(nome) ? q.bot.find((b) => lisciaNome(b.casa) === lisciaNome(nome) || lisciaNome(b.nome) === lisciaNome(nome)) : null) || null
+    const botDa = (nome) => (lisciaNome(nome) ? q.bot.find((b) => !b.server && (lisciaNome(b.casa) === lisciaNome(nome) || lisciaNome(b.nome) === lisciaNome(nome))) : null) || null
     const metti = (mappa, k, p) => mappa.set(k, [...(mappa.get(k) || []), p])
     const avatarDi = (bot) => {
       const suoi = tutti.filter((x) => x.a.bot && (x.a.nome.toLowerCase() === bot.nome.toLowerCase() || (bot.casa && String(x.a.cartella || '').replace(/\/$/, '').endsWith('/.orca/bots/' + bot.casa))))
@@ -241,19 +255,43 @@ export function fornitoreDi(a) {
 const NOME_FORNITORE = Object.fromEntries(FORNITORI)
 // I segni neutri: forme semplici, non marchi. Restano per chi non ha un segno suo in `marchi/elenco.js`.
 const NEUTRI = { claude: '<circle cx="6" cy="6" r="4.4"/>', openai: '<rect x="1.8" y="1.8" width="8.4" height="8.4"/>', grok: '<path d="M6 1 11 6 6 11 1 6z"/>', gemini: '<path d="M6 1.4 11 10.4H1z"/>', altri: '<circle class="vuoto" cx="6" cy="6" r="3.9"/>' }
+/** I segni delle CLI si vedono, se il quadro non dice di no (`loghiFornitori`). */
+export const conLoghi = (q) => !q || q.loghiFornitori !== false
+/** La CLI di un agente: quella del fornitore, se il suo tipo è quello; un'altra, se ne usa il modello; vuoto, se non si sa. */
+const cliDi = (a, id) => (!a.agente ? '' : fornitoreDi({ agente: a.agente }) === id ? (MARCHI[id] || {}).nome || NOMI_CLI[id] || '' : a.agente)
+/**
+ * Come si chiamano a parole gli agenti di un fornitore: col nome della CLI che usano, se è una sola e si sa di tutti, che
+ * abbia un segno o no. Se no resta il fornitore: non si inventa.
+ */
+const nomeCli = (id, agenti, loghi) => {
+  if (EDIZIONE.nomiCli && loghi && MARCHI[id]) return MARCHI[id].nome
+  const nomi = [...new Set(agenti.map((a) => cliDi(a, id)))]
+  return loghi && nomi.length === 1 && nomi[0] ? nomi[0] : NOME_FORNITORE[id] || NOME_FORNITORE.altri
+}
+/** Il nome della CLI di un agente che non ha un segno suo: nelle schede si scrive in testa. Vuoto: il segno è il suo, o non si sa. */
+const cliScritta = (a, q) => {
+  const id = fornitoreDi(a), cli = id === 'altri' || !conLoghi(q) ? '' : cliDi(a, id)
+  return MARCHI[id] && (EDIZIONE.nomiCli || cli === MARCHI[id].nome) ? '' : cli
+}
+/** Che cos'è, in testa alla sua scheda: un bot o un agente, o la CLI che usa. */
+const cheCosa = (a, q) => {
+  const cli = cliScritta(a, q)
+  return a.bot ? [T.bot.tag, cli].filter(Boolean).join(' · ') : cli || (fornitoreDi(a) === 'altri' ? a.agente : '') || T.ufficio.agent
+}
 /**
  * Al posto del nome di un fornitore scritto e basta: il segno della CLI che l'agente usa, dove le regole del
  * marchio lo permettono (`MARCHI`: il «>_» di Codex, il segno di Grok CLI), altrimenti un segno neutro col
- * nome accanto. Il nome della CLI sta nel tooltip e nell'`aria-label`, e torna a schermo se l'immagine non
- * si carica. `vivo`: quel fornitore ha agenti al lavoro, e il segno respira (solo scala e opacità, nel CSS).
- * `dice`: un'etichetta diversa dal nome. `loghi`: falso, solo segni neutri (le prove li confrontano).
+ * nome del fornitore accanto, che è corto. Il nome della CLI (`nomeCli`) sta nel tooltip e nell'`aria-label`, in testa
+ * alla scheda di un agente, e torna a schermo se l'immagine non si carica. `vivo`: quel fornitore ha agenti al lavoro, e
+ * il segno respira (solo scala e opacità, nel CSS). `dice`: l'etichetta, di solito il nome della CLI. `solo`: la forma
+ * neutra senza il nome, che è già scritto lì vicino. `loghi`: falso, solo segni neutri (le prove li confrontano).
  */
-export function marchio(id, { vivo = false, dice = '', loghi = true } = {}) {
+export function marchio(id, { vivo = false, dice = '', loghi = true, solo = false } = {}) {
   const m = loghi ? MARCHI[id] : null
   const nome = NOME_FORNITORE[id] || NOME_FORNITORE.altri, etichetta = e(dice || (m ? m.nome : nome))
-  if (m && m.file) return `<span class="marchio m-${id}${vivo ? ' vivo' : ''}" data-foto role="img" aria-label="${etichetta}" title="${etichetta}"><img src="./marchi/${m.file}" alt="" decoding="async"><span class="nome-m">${e(m.nome)}</span></span>`
+  if (m && m.file) return `<span class="marchio m-${id}${vivo ? ' vivo' : ''}" data-foto role="img" aria-label="${etichetta}" title="${etichetta}"><img src="./marchi/${m.file}" alt="" decoding="async"><span class="nome-m">${etichetta}</span></span>`
   if (m) return `<span class="marchio m-${id} scritto${vivo ? ' vivo' : ''}" role="img" aria-label="${etichetta}" title="${etichetta}"><span class="segno-m" aria-hidden="true">${e(m.testo)}</span></span>`
-  return `<span class="marchio neutro${vivo ? ' vivo' : ''}" role="img" aria-label="${etichetta}" title="${etichetta}"><svg viewBox="0 0 12 12" aria-hidden="true">${NEUTRI[id] || NEUTRI.altri}</svg><span class="nome-m">${e(nome)}</span></span>`
+  return `<span class="marchio neutro${solo ? ' solo' : ''}${vivo ? ' vivo' : ''}" role="img" aria-label="${etichetta}" title="${etichetta}"><svg viewBox="0 0 12 12" aria-hidden="true">${NEUTRI[id] || NEUTRI.altri}</svg><span class="nome-m">${e(nome)}</span></span>`
 }
 
 /**
@@ -265,12 +303,15 @@ export function gruppiTabellone(q) {
   const tutti = q.progetti.flatMap((p) => p.agenti.map((a) => ({ ...a, progetto: p.nome, chiave: chiaveAgente(a, p.nome) })))
   const di = (s) => tutti.filter((a) => a.stato === s)
   const lavoro = di('al lavoro')
-  return { tutti, lavoro, aspettano: di('aspetta te'), errori: di('errore'), fornitori: FORNITORI.map(([id, nome]) => ({ id, nome, lavoro: lavoro.filter((a) => fornitoreDi(a) === id), agenti: tutti.filter((a) => fornitoreDi(a) === id).length })) }
+  return { tutti, lavoro, aspettano: di('aspetta te'), errori: di('errore'), ...CTX.gruppi(q, tutti), fornitori: FORNITORI.map(([id, nome]) => {
+    const suoi = tutti.filter((a) => fornitoreDi(a) === id)
+    return { id, nome, cli: id === 'altri' ? nome : nomeCli(id, suoi, conLoghi(q)), lavoro: suoi.filter((a) => a.stato === 'al lavoro'), agenti: suoi.length }
+  }) }
 }
 /** Gli stessi gruppi, in numeri. */
 export function contiTabellone(q) {
   const g = gruppiTabellone(q)
-  return { agenti: g.tutti.length, lavoro: g.lavoro.length, aspettano: g.aspettano.length, errori: g.errori.length, fornitori: g.fornitori.map((f) => ({ id: f.id, nome: f.nome, lavoro: f.lavoro.length, agenti: f.agenti })) }
+  return { agenti: g.tutti.length, lavoro: g.lavoro.length, aspettano: g.aspettano.length, errori: g.errori.length, ...CTX.conti(g), fornitori: g.fornitori.map((f) => ({ id: f.id, nome: f.nome, lavoro: f.lavoro.length, agenti: f.agenti })) }
 }
 const QUANTI_IN_ELENCO = 8
 /**
@@ -282,14 +323,16 @@ const QUANTI_IN_ELENCO = 8
  * aperto; `vista.vista`, `stato` e `fornitore` servono a segnare il filtro in uso nell'Office.
  */
 export function tabellone(q, vista = {}) {
-  const g = gruppiTabellone(q)
+  const g = gruppiTabellone(q), loghi = conLoghi(q)
   const inOffice = vista.vista === 'ufficio'
   const voci = [
     { chiave: 'lavoro', lista: g.lavoro, classe: 'c-lavoro primo', stato: 'al lavoro', fornitore: '', dice: T.tabellone.ofWorking(g.lavoro.length, plurale(g.tutti.length, ...T.n.agent)), dentro: `<span>${T.tabellone.working}</span>` },
-    ...g.fornitori.filter((f) => f.lavoro.length).map((f) => ({ chiave: f.id, lista: f.lavoro, classe: 'c-lavoro forn', stato: 'al lavoro', fornitore: f.id, dice: T.tabellone.ofWorking(f.lavoro.length, plurale(f.agenti, ...T.n.providerAgent(f.nome))), prima: marchio(f.id, { vivo: true }) })),
+    ...g.fornitori.filter((f) => f.lavoro.length).map((f) => ({ chiave: f.id, lista: f.lavoro, classe: 'c-lavoro forn', stato: 'al lavoro', fornitore: f.id, dice: T.tabellone.ofWorking(f.lavoro.length, plurale(f.agenti, ...T.n.providerAgent(f.cli))), prima: marchio(f.id, { vivo: true, loghi, dice: f.cli }) })),
     { chiave: 'aspettano', lista: g.aspettano, classe: 'c-aspetta', stato: 'aspetta te', fornitore: '', dice: T.tabellone.areWaiting(plurale(g.aspettano.length, ...T.n.agentIs)), dentro: `<span>${T.tabellone.waiting}</span>` },
     { chiave: 'errori', lista: g.errori, classe: 'c-errore', stato: 'errore', fornitore: '', dice: T.tabellone.inError(plurale(g.errori.length, ...T.n.agent)), dentro: `<span>${T.tabellone.errors}</span>` }
   ]
+  const pieni = CTX.voci(g)
+  voci.push(...pieni)
   const aperta = voci.find((v) => v.chiave === vista.aperto && v.lista.length) || null
   const filtrato = (v) => inOffice && (vista.stato || '') === v.stato && (vista.fornitore || '') === v.fornitore
   const tasto = (v) => {
@@ -297,7 +340,7 @@ export function tabellone(q, vista = {}) {
     return `<button type="button" class="tab-n ${v.classe}${n ? '' : ' zero'}${filtrato(v) ? ' filtra' : ''}" data-tab="${v.chiave}" data-k="tab:${v.chiave}" aria-label="${e(v.dice)}" aria-expanded="${aperta === v}"${n ? ' aria-controls="tab-chi"' : ' disabled'}>${v.prima || ''}<b class="num" data-conta="${v.chiave}">${n}</b>${v.dentro || ''}</button>`
   }
   const [totale, ...altre] = voci
-  const fornitori = altre.filter((v) => v.fornitore), stati = altre.filter((v) => !v.fornitore)
+  const fornitori = altre.filter((v) => v.fornitore), stati = altre.filter((v) => !v.fornitore && !v.ctx)
   // «N in sandbox», accanto agli altri conteggi, solo quando qualcuno c'è; e «N blocked» quando la sandbox
   // ha fermato qualcosa. Tutti e due aprono la prova.
   const sbx = inSandbox(q), n = sbx.vive.length, pv = provaInVista(sbx.vive)
@@ -305,7 +348,7 @@ export function tabellone(q, vista = {}) {
   const sandbox = n
     ? `<span class="tab-sbx"><button type="button" class="tab-n c-menta sbx" data-prova="${e(pv.id)}" data-k="tab:sandbox" aria-pressed="${aperto}" aria-label="${e(T.sandbox.tabAria(plurale(n, ...T.n.agentIs)))}">${lucchetto()}<b class="num">${n}</b><span>${T.sandbox.inSandbox}</span></button>${sbx.bloccati ? `<button type="button" class="tab-n c-errore blk" data-prova="${e(pv.id)}" data-blocchi="*" data-k="tab:blocked" aria-label="${e(T.sandbox.blockedAria(plurale(sbx.bloccati, ...T.sandbox.attempt)))}"><b class="num">${sbx.bloccati}</b><span>${T.sandbox.blocked}</span></button>` : ''}</span>`
     : ''
-  return `<div class="tab-riga${n ? ' con-sbx' : ''}">${tasto(totale)}<span class="tab-forn">${fornitori.map(tasto).join('')}</span><span class="tab-altri">${stati.map(tasto).join('')}</span>${sandbox}</div>${aperta ? elencoTabellone(q, aperta, filtrato(aperta)) : ''}`
+  return `<div class="tab-riga${n ? ' con-sbx' : ''}">${tasto(totale)}<span class="tab-forn">${fornitori.map(tasto).join('')}</span><span class="tab-altri">${stati.map(tasto).join('')}</span>${sandbox}</div>${pieni.length ? CTX.riga(pieni.map(tasto)) : ''}${aperta ? (aperta.ctx ? CTX.elenco(q, aperta, QUANTI_IN_ELENCO) : elencoTabellone(q, aperta, filtrato(aperta))) : ''}`
 }
 /** L'elenco che si apre sotto un numero del tabellone: proprio gli agenti contati lì, uno per riga. */
 function elencoTabellone(q, v, filtrato) {
@@ -313,7 +356,7 @@ function elencoTabellone(q, v, filtrato) {
   const fotoBot = new Map(q.bot.map((b) => [b.nome.toLowerCase(), { ico: chiaveIcona(b), foto: b.foto, sua: suaDi(b), emoji: b.emoji ?? null, chat: chatDi(b) }]))
   const riga = (a) => {
     const f = a.bot ? fotoBot.get(a.nome.toLowerCase()) : null
-    const bersaglio = (f && f.chat) || { percorso: a.cartella, terminale: a.terminale }
+    const bersaglio = (f && f.chat) || { percorso: a.cartella, terminale: a.terminale, server: a.server }
     const fa = (a.stato === 'aspetta te' && a.domanda ? a.domanda : a.dettaglio) || ''
     const secondi = a.daSecondi ?? (a.da ? (q.quando - a.da) / 1000 : null)
     return `<li><button type="button" class="chi-r c-${chiave(a.stato)}" data-k="chi:${e(a.chiave)}"${azApri(bersaglio)} title="${a.bot ? T.tabellone.openChat : T.tabellone.openTerminal}">${ritratto({ nome: a.nome, bot: a.bot, ico: f ? f.ico : a.nome, foto: f ? f.foto : null, sua: f ? f.sua : null, emoji: f ? f.emoji : null, sbx: sbx.perAgente.get(a.chiave) })}<span class="chi-nome taglia">${e(a.nome)}</span><span class="chi-dove taglia">${e(a.bot ? T.bot.tag : a.progetto)}${secondi === null ? '' : ` · ${durata(secondi)}`}</span><span class="chi-fa taglia">${fa ? e(fa) : `<span class="muto">${T.tabellone.noDetail}</span>`}</span></button></li>`
@@ -337,6 +380,7 @@ export function schede(q) {
     ['coda', T.schede.queue, q.coda.decidi.length, q.coda.decidi.length ? 'aspetta' : ''],
     ['flussi', T.schede.flows, q.messaggi.length, ''],
     ['ufficio', T.schede.office, contiTabellone(q).agenti, ''],
+    ...CTX.schede(q),
     // Gli incroci li sa solo il file di stato facoltativo: senza, la scheda non c'è.
     ...(q.fonti.motore.spento ? [] : [['incroci', T.schede.overlaps, q.incroci.length, q.incroci.length ? 'aspetta' : '']])
   ]
@@ -372,14 +416,14 @@ export function disegnoDalNome(nome) {
 }
 
 // Solo i nodi fissi (col nome che comincia per «·») hanno un disegno loro: un bot non può prenderne il posto.
-const disegnoDi = (nome) => (String(nome).startsWith('·') && DISEGNI[nome]) || disegnoDalNome(nome)
+const disegnoDi = (nome) => (String(nome).startsWith('·') && DISEGNI[nome]) || (EDIZIONE.disegni && EDIZIONE.disegni[String(nome).toLowerCase()]) || disegnoDalNome(nome)
 /**
  * Con che chiave si sceglie l'icona di un bot: la cartella della sua casa, che non cambia quando il bot
  * cambia nome o prende un'emoji. Senza casa nota, il nome.
  */
 export const chiaveIcona = (b) => b.casa || b.nome
 /** L'immagine caricata di un bot, con l'id a cui chiederla al worker. Null: non ne ha. */
-const suaDi = (b) => (b.fotoSua ? { ...b.fotoSua, bot: b.id } : null)
+export const suaDi = (b) => (b.fotoSua ? { ...b.fotoSua, bot: b.id } : null)
 /** L'icona di un bot (dalla sua chiave: la casa, o il nome) o di un nodo fisso (col nome che comincia per «·») come SVG. */
 export const icona = (nome, attributi = '') => `<svg class="ico" viewBox="0 0 24 24" aria-hidden="true"${attributi}>${disegnoDi(nome)}</svg>`
 
@@ -436,20 +480,21 @@ export function voltoDalNome(nome) {
  * Un agente porta il volto ricavato dal nome.
  */
 /** Il cartellino di un agente: il simbolo del suo fornitore (che respira se lavora), o la parola se non si riconosce. */
-const cartDi = (a) => {
+const cartDi = (a, q) => {
   const id = fornitoreDi(a)
   if (id === 'altri') return { cart: a.bot ? T.bot.tag : (a.agente || '').split(' ')[0].toLowerCase() }
-  return { marca: marchio(id, { vivo: a.stato === 'al lavoro' }) }
+  return { marca: marchio(id, { vivo: a.stato === 'al lavoro', loghi: conLoghi(q), dice: nomeCli(id, [a], conLoghi(q)), solo: Boolean(cliScritta(a, q)) }) }
 }
-export function ritratto({ nome, ico = nome, bot = false, foto = null, sua = null, emoji = null, cart = '', marca = '', sbx = null }) {
+export function ritratto({ nome, ico = nome, bot = false, foto = null, sua = null, emoji = null, cart = '', marca = '', sbx = null, ctx = null }) {
   // `marca`: il simbolo del fornitore (HTML di `marchio`) al posto della parola nel cartellino.
   // `sbx`: le prove della sandbox che sta eseguendo: sulla foto compare il lucchetto.
-  const cartellino = (marca ? `<span class="cart marca">${marca}</span>` : cart ? `<span class="cart">${e(cart)}</span>` : '') + lucchettoPfp(sbx)
-  if (bot && !sua && emoji && !haFoto(foto)) return `<span class="pfp faccina" aria-hidden="true"><span class="vetro"><span class="emoji">${e(emoji)}</span></span>${cartellino}</span>`
-  if (bot && sua) return `<span class="pfp sua${sua.intera ? ' intera' : ''} rotta"${datiSua(sua)} aria-hidden="true"><span class="vetro"><img alt="" decoding="async">${icona(ico)}</span>${cartellino}</span>`
+  const k = ctx ? ' con-ctx' : ''
+  const cartellino = (ctx ? CTX.bordo(ctx) : '') + (marca ? `<span class="cart marca">${marca}</span>` : cart ? `<span class="cart">${e(cart)}</span>` : '') + lucchettoPfp(sbx)
+  if (bot && !sua && emoji && !haFoto(foto)) return `<span class="pfp faccina${k}" aria-hidden="true"><span class="vetro"><span class="emoji">${e(emoji)}</span></span>${cartellino}</span>`
+  if (bot && sua) return `<span class="pfp sua${sua.intera ? ' intera' : ''} rotta${k}"${datiSua(sua)} aria-hidden="true"><span class="vetro"><img alt="" decoding="async">${icona(ico)}</span>${cartellino}</span>`
   const mascotte = bot && haFoto(foto)
   const dentro = bot ? `${mascotte ? `<img src="./pfp/${foto}.svg" alt="" decoding="async">` : ''}${icona(ico)}` : `<svg class="volto" viewBox="-3 -3 34 34" aria-hidden="true">${voltoDalNome(nome)}</svg>`
-  return `<span class="pfp${mascotte ? ' foto' : ''}"${mascotte ? ' data-foto' : ''} aria-hidden="true"><span class="vetro">${dentro}</span>${cartellino}</span>`
+  return `<span class="pfp${mascotte ? ' foto' : ''}${k}"${mascotte ? ' data-foto' : ''} aria-hidden="true"><span class="vetro">${dentro}</span>${cartellino}</span>`
 }
 const datiSua = (sua) => ` data-sua="${e(sua.bot)}" data-impronta="${e(sua.impronta)}"`
 
@@ -458,17 +503,16 @@ const datiSua = (sua) => ` data-sua="${e(sua.bot)}" data-impronta="${e(sua.impro
  * La foto sua sta su un fondo scuro: una figura (`intera`) si vede tutta, con un filo di margine; una foto
  * piena riempie il riquadro e si ritaglia ai lati. In nessun caso viene deformata.
  */
-const ritrattoSvg = (nome, foto, x, y, s, id, sua = null, emoji = null) => {
+const ritrattoSvg = (nome, foto, x, y, s, sua = null, emoji = null) => {
   const ico = icona(nome, ` x="${x + 3}" y="${y + 3}" width="${s - 6}" height="${s - 6}"`), cornice = `<rect class="cornice" x="${x}" y="${y}" width="${s}" height="${s}"/>`
   if (!sua && emoji && !haFoto(foto)) return `<g class="ritratto faccina"><rect class="fondo" x="${x}" y="${y}" width="${s}" height="${s}"/><text class="emoji" x="${x + s / 2}" y="${y + s / 2}" text-anchor="middle" dominant-baseline="central">${e(emoji)}</text>${cornice}</g>`
   if (sua) {
     const m = sua.intera ? 2 : 0
     return `<g class="ritratto sua rotta"${datiSua(sua)}><rect class="fondo" x="${x}" y="${y}" width="${s}" height="${s}"/><image x="${x + m}" y="${y + m}" width="${s - 2 * m}" height="${s - 2 * m}" preserveAspectRatio="xMidYMid ${sua.intera ? 'meet' : 'slice'}"/>${ico}${cornice}</g>`
   }
-  return haFoto(foto) ? `<g class="ritratto" data-foto><image href="./pfp/${foto}.svg" x="${x}" y="${y}" width="${s}" height="${s}" filter="url(#bic-${id})"/>${ico}${cornice}</g>` : icona(nome, ` x="${x}" y="${y}" width="${s}" height="${s}"`)
+  return haFoto(foto) ? `<g class="ritratto" data-foto><image href="./pfp/${foto}.svg" x="${x}" y="${y}" width="${s}" height="${s}"/>${ico}${cornice}</g>` : icona(nome, ` x="${x}" y="${y}" width="${s}" height="${s}"`)
 }
-// Grigi, un po' più di contrasto, poi tutto nel menta del tema: la stessa bicromia delle foto nelle schede.
-const bicromia = (id) => `<filter id="bic-${id}" color-interpolation-filters="sRGB"><feColorMatrix type="matrix" values=".127 .427 .043 0 -.05  .231 .778 .079 0 -.091  .196 .66 .067 0 -.077  0 0 0 1 0"/></filter>`
+const fotoUmano = (x, y, s, px) => `<g class="ritratto umano" data-foto><image href="${EDIZIONE.tu.foto(px)}" x="${x}" y="${y}" width="${s}" height="${s}" preserveAspectRatio="xMidYMid slice"/>${icona('·tu', ` x="${x + 4}" y="${y + 4}" width="${s - 8}" height="${s - 8}"`)}<rect class="cornice" x="${x}" y="${y}" width="${s}" height="${s}"/></g>`
 
 // ---------- le statistiche di un agente: righe da terminale, col valore a destra ----------
 const SFORZI = { low: 1, medium: 2, high: 3, xhigh: 4, max: 5 }
@@ -547,6 +591,7 @@ export function flusso(q, ora) {
       sua: suaDi(b),
       emoji: b.emoji ?? null,
       chat: chatDi(b),
+      ctx: CTX.diBot(q, b),
       previsto: false,
       stato: statoBot(b),
       msg: conLead.length,
@@ -555,7 +600,7 @@ export function flusso(q, ora) {
       consegne: consegne.length,
       inCorso: consegne.filter((x) => x.stato === 'working').length,
       msgWorker: conWorker.length,
-      worker: vivi.map((w) => ({ nome: w.nome, stato: w.agenti[0].stato, da: w.agenti[0].da, pr: w.pr ? { numero: w.pr.numero, controlli: controlli(w.pr) } : null, apri: { percorso: w.percorso, terminale: w.agenti[0].terminale } })),
+      worker: vivi.map((w) => ({ nome: w.nome, stato: w.agenti[0].stato, da: w.agenti[0].da, pr: w.pr ? { numero: w.pr.numero, controlli: controlli(w.pr) } : null, apri: { percorso: w.percorso, terminale: w.agenti[0].terminale, ...(w.server ? { server: w.server } : {}) } })),
       fermi: b.worker.length - vivi.length
     }
   }
@@ -685,15 +730,15 @@ function figliSvg({ lista = [], usciti = [], nati = [], spenti = [], max = 5 }, 
   return { html: `${bollo}<g class="figli">${mostrati.map(pip).join('')}${piu}</g>`, cassa: [sinistra + 4, sotto, sinistra + 14 + (mostrati.length + (resto ? 1.4 : 0)) * 15, sotto + 19] }
 }
 
-function nodo({ x, y, w, h, figli = null, ora = 0, k = 'fermo', forma = 'carta', ico, foto = null, sua = null, emoji = null, id = '', nome, righe = [], classe = '', azione = '', dice = [], pillola = null, aCapo = false, bollino = null }) {
+function nodo({ x, y, w, h, figli = null, ora = 0, k = 'fermo', forma = 'carta', ico, foto = null, sua = null, emoji = null, umano = 0, id = '', nome, righe = [], classe = '', azione = '', dice = [], pillola = null, aCapo = false, bollino = null, ctx = null }) {
   const conFoto = Boolean(sua) || haFoto(foto) || Boolean(emoji)
   const acceso = k === 'lavoro' || k === 'aspetta' || k === 'errore'
   const riquadro = `<rect x="${x - w / 2}" y="${y - h / 2}" width="${w}" height="${h}"/>`
   let dentro, tasto = ''
   if (forma === 'riga') {
-    const s = conFoto ? 30 : h >= 50 ? 24 : 20, ix = x - w / 2 + (conFoto ? 8 : 10), tx = ix + s + 9, larghi = Math.floor((w - (tx - (x - w / 2)) - 5) / 5.75)
+    const s = umano ? h - 10 : conFoto ? 30 : h >= 50 ? 24 : 20, ix = x - w / 2 + (umano ? 5 : conFoto ? 8 : 10), tx = ix + s + 9, larghi = Math.floor((w - (tx - (x - w / 2)) - 5) / 5.75)
     const y0 = y - (righe.length * 12) / 2 + 3, ultima = righe.length - 1
-    const faccia = ritrattoSvg(ico, foto, ix, y - s / 2, s, id, sua, emoji)
+    const faccia = (umano ? fotoUmano(ix, y - s / 2, s, umano) : ritrattoSvg(ico, foto, ix, y - s / 2, s, sua, emoji)) + (ctx ? CTX.metro(ctx, ix, y - s / 2, s, `x="${ix + s / 2}" y="${y + s / 2 + 9}" text-anchor="middle"`) : '')
     dentro = `${faccia}${nomeSvg(spezza(nome, Math.floor(larghi * 0.76), 1)[0], tx, y0, x + w / 2 - tx - 4, false)}${righe.map((r, i) => (pillola && i === ultima ? '' : `<text class="ruolo${i === ultima && righe.length > 1 ? ' st' : ''}" x="${tx}" y="${y0 + 12.5 * (i + 1)}">${e(stringi(r, larghi))}</text>`)).join('')}`
     if (pillola) {
       const t = stringi(righe[ultima], larghi - 3) + ' ›', yp = y0 + 12.5 * righe.length
@@ -711,7 +756,7 @@ function nodo({ x, y, w, h, figli = null, ora = 0, k = 'fermo', forma = 'carta',
     const scritto = bollino ? T.diagramma.msgBadge(bollino.n) : ''
     const lb = bollino ? scritto.length * 4.9 + 6 : 0
     const segno = bollino ? `<g class="bollino${bollino.vivo ? ' vivo' : ''}"><rect x="${x + w / 2 - lb - 4}" y="${alto + 4}" width="${lb}" height="12"/><text x="${x + w / 2 - 4 - lb / 2}" y="${alto + 13}" text-anchor="middle">${e(scritto)}</text></g>` : ''
-    dentro = `${ritrattoSvg(ico, foto, x - s / 2, alto + 7, s, id, sua, emoji)}${nomi.map((t, i) => nomeSvg(t, x - w / 2 + 4, yn + i * 13, w - 8, true, h < 62)).join("")}${righe.map((r, i) => `<text class="ruolo${i === righe.length - 1 ? ' st' : ''}" x="${x}" y="${yn + giu + 12.5 * (i + 1)}" text-anchor="middle">${e(tronca(r, larghi))}</text>`).join('')}${segno}`
+    dentro = `${ritrattoSvg(ico, foto, x - s / 2, alto + 7, s, sua, emoji)}${ctx ? CTX.metro(ctx, x - s / 2, alto + 7, s, `x="${x + s / 2 + 4}" y="${alto + 7 + s}"`) : ''}${nomi.map((t, i) => nomeSvg(t, x - w / 2 + 4, yn + i * 13, w - 8, true, h < 62)).join("")}${righe.map((r, i) => `<text class="ruolo${i === righe.length - 1 ? ' st' : ''}" x="${x}" y="${yn + giu + 12.5 * (i + 1)}" text-anchor="middle">${e(tronca(r, larghi))}</text>`).join('')}${segno}`
   }
   const preme = azione ? premibile('nodo:' + nome, [nome, ...righe, bollino ? bollino.dice : '', dice[dice.length - 1] || ''].filter(Boolean).join(', ')) : ''
   const appesi = figli ? figliSvg(figli, x - w / 2, y + h / 2, y - h / 2, { nome, ora }).html : ''
@@ -785,10 +830,10 @@ function disegno(f, largo, vista = {}) {
   // Un bot che tiene la coda tiene anche d'occhio l'ufficio; la coda di tutti no.
   if (!f.diTutti) archi.push(arco(`M${xh + wh / 2} ${Y.lead} L${xu - wu / 2 - 2} ${Y.lead}`, 'fermo tratto', 0, azVista('ufficio', '') + info(T.hover.leadOffice(f.lead), T.hover.leadWatches(f.lead), T.hover.officeView)))
   if (largo && !f.diTutti) scritte.push({ gruppo: 'alto', x: (xh + wh / 2 + xu - wu / 2) / 2, y: Y.lead - 6, t: T.diagramma.watches, classe: 'muto', ancora: 'middle', extra: '' })
-  nodi.push({ x: xt, y: Y.tu, w: wt, h: A.tu, forma: 'riga', ico: '·tu', nome: T.diagramma.you, righe: [], classe: 'tu', dice: [T.diagramma.you, o ? (o.aspettano ? T.hover.tasksWaitingIn(plurale(o.aspettano, ...T.n.taskIs), o.snodo ? T.coda.theQueue : T.coda.botQueue(o.nome)) : T.hover.nothingWaitingIn(o.snodo ? T.coda.theQueue : T.coda.botQueue(o.nome))) : '', u.aspettano ? T.hover.agentsWaitingTerminals(plurale(u.aspettano, ...T.n.agentIs)) : T.hover.noAgentWaitingTerminals] })
+  nodi.push({ x: xt, y: Y.tu, w: wt, h: A.tu, forma: 'riga', ico: '·tu', ...(EDIZIONE.tu ? { umano: largo ? 256 : 128, nome: EDIZIONE.tu.nome, righe: EDIZIONE.tu.righe } : { nome: T.diagramma.you, righe: [] }), classe: 'tu', dice: [EDIZIONE.tu ? EDIZIONE.tu.dice : T.diagramma.you, o ? (o.aspettano ? T.hover.tasksWaitingIn(plurale(o.aspettano, ...T.n.taskIs), o.snodo ? T.coda.theQueue : T.coda.botQueue(o.nome)) : T.hover.nothingWaitingIn(o.snodo ? T.coda.theQueue : T.coda.botQueue(o.nome))) : '', u.aspettano ? T.hover.agentsWaitingTerminals(plurale(u.aspettano, ...T.n.agentIs)) : T.hover.noAgentWaitingTerminals] })
   nodi.push(
     o
-      ? { x: xh, y: Y.lead, w: wh, h: A.lead, k: o.stato[0], forma: 'riga', ico: o.ico, foto: o.foto, sua: o.sua, emoji: o.emoji, id, nome: o.nome, righe: [o.snodo ? T.diagramma.allBots : T.diagramma.orchestrator, o.stato[1]], azione: chatLead, figli: figliDi(o), ora: f.ora, dice: [o.snodo ? T.hover.queueNode : T.hover.orchestrator(o.nome), o.stato[1], dicePerFigli(o), T.hover.queueLine(o.aspettano, o.inCoda), o.consegne ? T.hover.handoffs(plurale(o.consegne, ...T.n.handoff), o.inCorso) : '', o.msgWorker ? T.hover.todayWithWorkers(messaggi(o.msgWorker)) : '', clicChat(o)], pillola: o.aspettano && o.stato[0] === 'aspetta' ? { azione: azVai('coda'), chiave: 'coda:' + o.nome, dice: [T.hover.tasksWaiting(plurale(o.aspettano, ...T.n.taskIs)), T.hover.queueView] } : null }
+      ? { x: xh, y: Y.lead, w: wh, h: A.lead, k: o.stato[0], forma: 'riga', ico: o.ico, foto: o.foto, sua: o.sua, emoji: o.emoji, ctx: o.ctx || null, id, nome: o.nome, righe: [o.snodo ? T.diagramma.allBots : T.diagramma.orchestrator, o.stato[1]], azione: chatLead, figli: figliDi(o), ora: f.ora, dice: [o.snodo ? T.hover.queueNode : T.hover.orchestrator(o.nome), o.stato[1], o.ctx ? CTX.riga1(o.ctx) : '', dicePerFigli(o), T.hover.queueLine(o.aspettano, o.inCoda), o.consegne ? T.hover.handoffs(plurale(o.consegne, ...T.n.handoff), o.inCorso) : '', o.msgWorker ? T.hover.todayWithWorkers(messaggi(o.msgWorker)) : '', clicChat(o)], pillola: o.aspettano && o.stato[0] === 'aspetta' ? { azione: azVai('coda'), chiave: 'coda:' + o.nome, dice: [T.hover.tasksWaiting(plurale(o.aspettano, ...T.n.taskIs)), T.hover.queueView] } : null }
       : { x: xh, y: Y.lead, w: wh, h: A.lead, k: 'previsto', forma: 'riga', ico: f.lead, nome: f.lead, righe: [T.diagramma.orchestrator, T.diagramma.notBotYet], classe: 'previsto', dice: [T.hover.orchestrator(f.lead), T.hover.notOrcaBot, T.hover.checkSetting] }
   )
   const statoUfficio = u.aspettano ? `${u.aspettano} ${T.stato.waitingOnYou}` : u.errori ? `${u.errori} ${T.stato.failing}` : T.diagramma.noOneWaiting
@@ -836,7 +881,7 @@ function disegno(f, largo, vista = {}) {
     if (b.msg) scritte.push({ gruppo: 'bot', x: xa + (x - xa) * 0.6, y: yLeadGiu + (su - yLeadGiu) * 0.6 + 3, t: T.diagramma.msgToday(b.msg), classe: b.vivo ? 'vivo' : '', ancora: 'middle', extra: filo })
     // Con le carte strette lo stato si dice in meno lettere.
     const breve = wb < 96 ? b.stato[1].replace(T.stato.workersBusy, wb < 80 ? T.stato.working : T.stato.workersBusy).replace(T.stato.waitingOnYou, T.stato.forYou) : b.stato[1]
-    carteBot.push({ x, y: su + altaRiga[r] / 2, w: wb, h: altaRiga[r], k: b.stato[0], ico: b.ico, foto: b.foto, sua: b.sua, emoji: b.emoji, id, nome: b.nome, aCapo: true, righe: [breve], classe: b.previsto ? 'previsto' : '', azione: chat, figli: figliDi(b), ora: f.ora, msg: b.msg ? { n: b.msg, vivo: b.vivo, dice: T.hover.todayWithLead(messaggi(b.msg), f.lead) } : null, dice: [T.hover.botKind(b.nome, b.previsto), b.previsto ? T.hover.notOrcaBotYet : b.stato[1], b.previsto ? '' : f.diTutti ? T.hover.openInQueue(plurale(b.aperti, ...T.n.openItem)) : T.hover.todayWithLead(messaggi(b.msg), f.lead), dicePerFigli(b), ...lavoroDi(b), clicChat(b)] })
+    carteBot.push({ x, y: su + altaRiga[r] / 2, w: wb, h: altaRiga[r], k: b.stato[0], ico: b.ico, foto: b.foto, sua: b.sua, emoji: b.emoji, ctx: b.ctx || null, id, nome: b.nome, aCapo: true, righe: [breve], classe: b.previsto ? 'previsto' : '', azione: chat, figli: figliDi(b), ora: f.ora, msg: b.msg ? { n: b.msg, vivo: b.vivo, dice: T.hover.todayWithLead(messaggi(b.msg), f.lead) } : null, dice: [T.hover.botKind(b.nome, b.previsto), b.previsto ? T.hover.notOrcaBotYet : b.stato[1], b.ctx ? CTX.riga1(b.ctx) : '', b.previsto ? '' : f.diTutti ? T.hover.openInQueue(plurale(b.aperti, ...T.n.openItem)) : T.hover.todayWithLead(messaggi(b.msg), f.lead), dicePerFigli(b), ...lavoroDi(b), clicChat(b)] })
   })
   archi.push(...filiBot.sort((x, y) => x[0] - y[0]).map((x) => x[1]))
   nodi.push(...carteBot)
@@ -924,7 +969,7 @@ function disegno(f, largo, vista = {}) {
 
 
   const etichetta = T.diagramma.ariaLabel(f.diTutti ? T.diagramma.ariaLabelQueueAll : T.diagramma.ariaLabelLead(f.lead), plurale(f.bot.length, ...T.n.otherBot), plurale(tutti.length, ...T.n.worker))
-  return `<svg class="${largo ? 'largo' : 'stretto'}" viewBox="0 0 ${W} ${Y.pr + A.pr / 2 + 8}" role="group" aria-label="${e(etichetta)}"><defs>${bicromia(id)}</defs>${archi.join('')}${tenute.map((l) => scritta(l.x, l.y, l.t, l.classe, l.ancora, l.extra)).join('')}${nodi.map(nodo).join('')}</svg>`
+  return `<svg class="${largo ? 'largo' : 'stretto'}" viewBox="0 0 ${W} ${Y.pr + A.pr / 2 + 8}" role="group" aria-label="${e(etichetta)}">${archi.join('')}${tenute.map((l) => scritta(l.x, l.y, l.t, l.classe, l.ancora, l.extra)).join('')}${nodi.map(nodo).join('')}</svg>`
 }
 
 /** Il diagramma nei due tagli (il CSS mostra quello adatto alla larghezza) con la sua legenda. */
@@ -1003,7 +1048,7 @@ export function esitiDi(q, locali = {}) {
 }
 
 /** Il bot che riceve le scelte, quando nel menu «Send choices to» ce n'è uno che c'è; altrimenti null (il clic copia e apre la chat). */
-export const botScelte = (q) => (q.invioScelte && q.invioScelte.bot ? q.invioScelte.bot : null)
+export const botScelte = (q) => (EDIZIONE.scelteAllaCoda ? q.coda.bot : q.invioScelte && q.invioScelte.bot ? q.invioScelte.bot : null)
 
 /**
  * Il testo della risposta copiato quando niente parte: come lo scriverebbe la risposta rapida di Orca
@@ -1050,7 +1095,7 @@ function domanda(v, dove, esiti, bot, verso) {
   if (!d || !(quesiti.length || d.contesto)) return `<p class="chiede muto">${T.coda.noQuestion}</p>`
   if (!quesiti.length) return `<p class="contesto">${e(d.contesto)}</p>`
   const molti = quesiti.length > 1
-  const chi = v.bot || ''
+  const chi = v.bot || bot || ''
   return `<div class="quesiti">${quesiti
     .map((x, q) => {
       const fatti = esitiDomanda(v, q, x, esiti || {})
@@ -1079,17 +1124,18 @@ function domanda(v, dove, esiti, bot, verso) {
  * un'opzione. Si salva nello storage del plugin (regia.js → `regia.botScelte` nel worker).
  */
 function menuScelte(q) {
+  if (EDIZIONE.scelteAllaCoda) return ''
   const bots = (q.bot || []).filter((b) => !b.soloMotore && /^[0-9a-f-]{36}$/i.test(b.id))
   if (!bots.length) return ''
   const scelto = q.invioScelte && q.invioScelte.id ? q.invioScelte.id.toLowerCase() : ''
-  return `<div class="invio-scelte"><label class="scegli" title="${e(T.coda.menuHint)}"><span class="suono">${T.coda.sendChoicesTo}</span><select data-bot-scelte data-k="bot-scelte"${scelto ? ' class="scelto"' : ''}><option value=""${scelto ? '' : ' selected'}>${T.coda.sendChoicesTo}: ${T.coda.nobody}</option>${bots.map((b) => `<option value="${e(b.id)}"${b.id.toLowerCase() === scelto ? ' selected' : ''}>${T.coda.sendChoicesTo}: ${e(b.nome)}</option>`).join('')}</select></label></div>`
+  return `<div class="invio-scelte"><label class="scegli" title="${e(T.coda.menuHint)}"><span class="suono">${T.coda.sendChoicesTo}</span><select data-bot-scelte data-k="bot-scelte"${scelto ? ' class="scelto"' : ''}><option value=""${scelto ? '' : ' selected'}>${T.coda.sendChoicesTo}: ${T.coda.nobody}</option>${bots.map((b) => `<option value="${e(b.id)}"${b.id.toLowerCase() === scelto ? ' selected' : ''}>${T.coda.sendChoicesTo}: ${e(b.nome)}${b.server && !b.nome.endsWith(`(${b.server.nome})`) ? ` (${e(b.server.nome)})` : ''}</option>`).join('')}</select></label></div>`
 }
 
 /** Dove si risponde a una voce: la chat del bot che ce l'ha. Se Orca non la trova (o non si sa dov'è), la sua scheda nella Panoramica. */
 const versoChat = (q, v) => {
   const nome = (v && v.bot) || q.coda.bot
   if (q.solaLettura) return { azione: azVai('bot:' + nome), dice: T.coda.goCard(nome), solaLettura: true }
-  const chat = chatDi(q.bot.find((b) => b.nome === nome))
+  const chat = chatDi(q.bot.find((b) => b.nome === nome && (!v || (b.server?.via ?? '') === (v.server?.via ?? ''))))
   return { azione: azApri(chat, 'bot:' + nome), dice: chat ? T.coda.answerIn(nome) : T.coda.goCard(nome) }
 }
 
@@ -1101,7 +1147,7 @@ function decisione(v, ora, verso, esiti, bot) {
   const da = eta(v, ora)
   const conTasti = quesitiDi(v).some((x) => x.opzioni.length)
   return `<li class="dec p${v.priorita}${conTasti ? ' con-tasti' : ''}"><button type="button" class="dec-tasto"${verso.azione} data-k="dec:${e(v.uid)}" title="${e(verso.dice)}">
-    <span class="dec-testa">${pallino(v)}<span class="prog taglia">${e(nomeCorsia(v.progetto))}</span>${scadenza(v, ora)}</span>
+    <span class="dec-testa">${pallino(v)}<span class="prog taglia">${e(nomeCorsia(v.progetto))}</span>${scadenza(v, ora)}${vecchioSu(v)}</span>
     <span class="dec-cosa">${e(v.testo)}</span>
   </button>
   <div class="dec-domande">${domanda(v, 'dec', esiti, bot, verso)}</div>
@@ -1112,7 +1158,7 @@ function decisione(v, ora, verso, esiti, bot) {
 function voceCorsia(v, ora, aperta, verso, esiti, bot) {
   const [k, testo] = STATO_BREVE[v.stato] || [chiave((STATO_ITEM[v.stato] || ['fermo'])[0]), (STATO_ITEM[v.stato] || [0, v.stato])[1]]
   const da = eta(v, ora), id = `task-${v.numero}`
-  return `<li class="voce p${v.priorita}${v.conPallino || v.priorita < 3 ? '' : ' grigia'}${aperta ? ' aperta' : ''}"><button type="button" class="voce-testa" data-voce="${e(v.uid)}" data-k="voce:${e(v.uid)}" aria-expanded="${aperta ? 'true' : 'false'}" aria-controls="${id}">${pallino(v)}<span class="cosa">${e(v.testo)}</span><span class="sotto"><span class="st c-${k}">${e(testo)}</span>${da ? `<span class="num">${T.coda.open(da)}</span>` : ''}${scadenza(v, ora)}</span></button>
+  return `<li class="voce p${v.priorita}${v.conPallino || v.priorita < 3 ? '' : ' grigia'}${aperta ? ' aperta' : ''}"><button type="button" class="voce-testa" data-voce="${e(v.uid)}" data-k="voce:${e(v.uid)}" aria-expanded="${aperta ? 'true' : 'false'}" aria-controls="${id}">${pallino(v)}<span class="cosa">${e(v.testo)}</span><span class="sotto"><span class="st c-${k}">${e(testo)}</span>${da ? `<span class="num">${T.coda.open(da)}</span>` : ''}${scadenza(v, ora)}${vecchioSu(v)}</span></button>
     <div class="dettaglio" id="${id}"${aperta ? '' : ' hidden'}>${domanda(v, 'voce', esiti, bot, verso)}${v.chi ? `<div class="muto">${e(v.chi)}</div>` : ''}<button type="button" class="collega"${verso.azione}>${e(verso.dice)} ›</button></div></li>`
 }
 
@@ -1233,7 +1279,7 @@ const titoloPulito = (q, b, item) => {
 function tabellaBot(b, ora, n, q, vista) {
   const [k, testo] = statoBot(b)
   const prove = inSandbox(q).perBot.get(b.id)
-  const testa = `<div class="bot-testa">${ritratto({ nome: b.nome, ico: chiaveIcona(b), bot: true, foto: b.foto, sua: suaDi(b), emoji: b.emoji ?? null, sbx: prove })}<div class="bot-chi"><div class="bot-riga"><span class="bot-nome" title="${e(b.nome)}">${e(b.nome)}</span><span class="stato ${k}">${segno(k)}${e(testo)}</span></div><p class="bot-cosa">${e(b.specialita)}</p>${tastiSandbox(prove, 'bot:' + b.id)}${chatDi(b) ? `<button type="button" class="collega chat"${azApri(chatDi(b))}>${T.bot.openChat}</button>` : ''}</div></div>`
+  const testa = `<div class="bot-testa">${ritratto({ nome: b.nome, ico: chiaveIcona(b), bot: true, foto: b.foto, sua: suaDi(b), emoji: b.emoji ?? null, sbx: prove })}<div class="bot-chi"><div class="bot-riga"><span class="bot-nome taglia" title="${e(b.nome)}">${e(b.nome)}</span><span class="stato ${k}">${segno(k)}${e(testo)}</span>${vecchioSu(b)}</div><p class="bot-cosa">${e(b.specialita)}</p>${tastiSandbox(prove, 'bot:' + b.id)}${chatDi(b) ? `<button type="button" class="collega chat"${azApri(chatDi(b))}>${T.bot.openChat}</button>` : ''}</div></div>`
   // La scheda personaggio: la sessione del bot come la vede il Motore (la sua casa è ~/.orca/bots/<nome>).
   const s = sessioneDi(q, b.nome)
   // Lo stato della sessione: quello del file di stato, se è fresco; altrimenti quello che dice Orca del bot.
@@ -1244,7 +1290,8 @@ function tabellaBot(b, ora, n, q, vista) {
   // Col file di stato fermo i suoi ultimi dati restano (segnati «not updated»): la riga serve solo se non ce ne sono.
   const perche = s && s.vecchio !== undefined ? '' : q.fonti.ufficioDa !== 'motore' ? T.bot.stateNotUpdated : s ? '' : T.bot.stateNoSession
   // Senza il file di stato facoltativo modello, sforzo, contesto e cache non esistono: si mostra solo la sessione.
-  const prime = rigaStat('agente', T.stat.agent, e(s ? s.agente : b.agente || '')) + rigaStat('sessione', T.stat.session, sessione)
+  const conSegno = EDIZIONE.segniNelleSchede && s && fornitoreDi(s) !== 'altri'
+  const prime = rigaStat('agente', T.stat.agent, conSegno ? marchio(fornitoreDi(s), { vivo: s.stato === 'al lavoro', loghi: conLoghi(q) }) : e(s ? s.agente : EDIZIONE.segniNelleSchede ? '' : b.agente || '')) + rigaStat('sessione', T.stat.session, sessione)
   const scheda = q.fonti.motore.spento ? `<span class="stat">${prime}</span>` : `${statistiche(s, ora, prime)}${perche ? `<p class="senza muto">${T.bot.cannotRead(perche)}</p>` : ''}`
   // La scheda del bot che tiene la coda la porta dentro: sotto la scheda nel pannello stretto, accanto in quello largo.
   const eLaCoda = !q.coda.diTutti && b.nome === q.coda.bot
@@ -1278,7 +1325,7 @@ function tabellaBot(b, ora, n, q, vista) {
   const SEGNO_FIGLIO = { lavoro: 'lavoro', aspetta: 'aspetta', finito: 'finito', errore: 'errore', fermo: 'fermo' }
   const righeFigli = figli.slice(0, 6).map((f) => {
     const kk = SEGNO_FIGLIO[f.stato] || 'fermo'
-    const w = f.apri ? b.worker.find((x) => x.percorso === f.apri.percorso) : null
+    const w = f.apri ? b.worker.find((x) => x.percorso === f.apri.percorso && x.server === f.apri.server) : null
     const ctl = w ? controlli(w.pr) : ''
     const nome = f.apri ? `<button type="button" class="collega nome"${apri(f.apri)}>${e(f.nome)}</button>` : `<span class="nome-figlio">${e(f.nome)}</span>`
     if (f.vecchio) return `<li class="c-fermo vecchio">${segno('fermo')}<span>${nome} ${nonAggiornato(0)}<span class="etichette"><span class="etichetta">${TIPO_FIGLIO[f.tipo] || TIPO_FIGLIO.agente}</span></span></span></li>`
@@ -1318,12 +1365,27 @@ export function tabelle(q, ora, vista = {}) {
     ${q.bot.length + q.botInArrivo.length ? '' : `<p class="niente">${T.bot.noBots}</p>`}`
 }
 
+/**
+ * Il menu «Paired servers», in fondo alla Overview: spento (il default: si legge solo questo computer), tutti i
+ * server abbinati, o uno. C'è solo se Orca ne nomina almeno uno, o se ne è scelto uno che non nomina più. Si salva
+ * nello storage del plugin (regia.js → `regia.server` nel worker); non manda niente a nessun bot.
+ */
+function menuServer(q) {
+  const noti = q.fonti.cli.server ?? []
+  const scelto = q.serverScelto?.via ?? ''
+  if (!noti.length && !scelto) return ''
+  const sparito = scelto && scelto !== '*' && !noti.some((s) => s.via === scelto)
+  const voce = (via, testo) => `<option value="${e(via)}"${via === scelto ? ' selected' : ''}>${T.server.label}: ${testo}</option>`
+  const dice = !scelto ? T.server.off : T.server.on
+  return `<div class="invio-scelte server-abbinati"><label class="scegli" title="${e(T.server.hint)}"><span class="suono">${T.server.label}</span><select data-server-scelto data-k="server-scelto"${scelto ? ' class="scelto"' : ''}>${voce('', T.server.none)}${voce('*', T.server.every)}${noti.map((s) => voce(s.via, e(s.nome))).join('')}${sparito ? voce(scelto, T.server.gone(e(q.serverScelto.nome))) : ''}</select></label><p class="muto">${dice}</p></div>`
+}
+
 /** Dall'alto: il diagramma, poi le schede dei bot. La coda in breve sta nella scheda del bot che la tiene (se non c'è, o è di tutti, in fondo); intera, nella vista «Coda». */
 export function panoramica(q, ora, vista = {}) {
   return `<h2>${T.who} <small>${T.panoramica.between(q.coda.diTutti ? '' : `${e(q.coda.bot)}, `)}</small></h2>
     ${diagramma(q, ora, vista)}
     ${tabelle(q, ora, vista)}
-    ${!q.coda.diTutti && q.bot.some((b) => b.nome === q.coda.bot) ? '' : `<div class="coda-sola box c-quieto">${codaInBreve(q, ora)}</div>`}`
+    ${!q.coda.diTutti && q.bot.some((b) => b.nome === q.coda.bot) ? '' : `<div class="coda-sola box c-quieto">${codaInBreve(q, ora)}</div>`}${q.solaLettura ? '' : menuServer(q)}`
 }
 
 // ---------- Flussi ----------
@@ -1364,14 +1426,14 @@ function scrivania(a, ora, n = 0, fotoBot = new Map(), q = null, prove = null) {
   const secondi = a.daSecondi ?? (a.da ? (ora - a.da) / 1000 : null)
   const da = (secondi === null ? dici(a.stato) : a.stato === 'al lavoro' ? T.ufficio.workingFor(durata(secondi)) : a.stato === 'aspetta te' ? T.ufficio.waitingFor(durata(secondi)) : T.ufficio.idleFor(durata(secondi))) + (a.statoVecchio ? ` · ${T.fermo.notUpdated}` : '')
   const viva = k === 'lavoro' || k === 'aspetta' || k === 'errore'
-  // Il fornitore lo dice il segno nel cartellino; la parola resta solo per chi non si riconosce.
-  const tipo = a.bot ? T.bot.tag : fornitoreDi(a) === 'altri' ? a.agente || T.ufficio.agent : T.ufficio.agent
+  // La CLI la dice il segno nel cartellino; la parola resta per chi un segno non ce l'ha.
+  const tipo = cheCosa(a, q)
   const altro = [a.scheda && a.scheda !== a.nome ? T.ufficio.tab(a.scheda) : '', a.inSfondo ? T.ufficio.inBackground : '', !a.inOrca && !a.bot ? T.ufficio.outsideOrca : ''].filter(Boolean)
   const fa = a.stato === 'aspetta te' && a.domanda ? a.domanda : a.dettaglio
-  return `<li><button type="button" class="scrivania carta c-${k} ${k}${viva ? ' viva' : ' ferma'}${a.statoVecchio ? ' stato-vecchio' : ''}"${apri({ percorso: a.cartella, terminale: a.terminale })}>
+  return `<li><button type="button" class="scrivania carta c-${k} ${k}${viva ? ' viva' : ' ferma'}${a.statoVecchio ? ' stato-vecchio' : ''}"${apri({ percorso: a.cartella, terminale: a.terminale, server: a.server })}>
     <span class="tag">${nn(n)} ${e(tipo)}${a.ruolo ? ` · ${e(a.ruolo)}` : ''}</span>
-    <span class="chi">${ritratto({ nome: a.nome, bot: a.bot, ...fotoBot.get(a.nome.toLowerCase()), ...cartDi(a), sbx: prove })}
-      <span class="nome taglia" title="${e(a.nome)}">${e(a.nome)}</span>
+    <span class="chi">${ritratto({ nome: a.nome, bot: a.bot, ...fotoBot.get(a.nome.toLowerCase()), ...cartDi(a, q), sbx: prove, ctx: ctxDi(a) })}
+      <span class="nome taglia" title="${e(a.nome)}">${e(a.nome)}</span>${numeroCtx(a)}
       <span class="s taglia">${segno(k)} <span class="da">${e(da)}</span></span>
       ${fa ? `<span class="fa">${e(fa)}</span>` : ''}</span>
     ${q && q.fonti.motore.spento ? '' : statistiche(a, ora)}
@@ -1386,10 +1448,10 @@ function scrivania(a, ora, n = 0, fotoBot = new Map(), q = null, prove = null) {
  */
 export function ufficio(q, ora, vista = {}) {
   const filtro = vista.stato || ''
-  // Dal tabellone si arriva anche filtrati per fornitore (Claude, OpenAI, Grok…).
+  // Dal tabellone si arriva anche filtrati per fornitore.
   const fornitore = FORNITORI.some(([id]) => id === vista.fornitore) ? vista.fornitore : ''
-  const nomeFornitore = fornitore ? FORNITORI.find(([id]) => id === fornitore)[1] : ''
   const tutti = q.progetti.flatMap((p) => p.agenti).filter((a) => !fornitore || fornitoreDi(a) === fornitore)
+  const nomeFornitore = !fornitore ? '' : fornitore === 'altri' ? NOME_FORNITORE.altri : nomeCli(fornitore, tutti, conLoghi(q))
   const conta = (s) => tutti.filter((a) => a.stato === s).length
   const stati = ['al lavoro', 'aspetta te', 'errore', 'finito', 'fermo'].filter(conta)
   const ordine = (x, y) => (PESO[x.stato] ?? 9) - (PESO[y.stato] ?? 9) || (x.daSecondi ?? 0) - (y.daSecondi ?? 0)
@@ -1401,8 +1463,8 @@ export function ufficio(q, ora, vista = {}) {
   const fotoBot = new Map(q.bot.map((b) => [b.nome.toLowerCase(), { ico: chiaveIcona(b), foto: b.foto, sua: suaDi(b), emoji: b.emoji ?? null }]))
   const nota = q.fonti.motore.spento
     ? T.ufficio.notes.cliOff[q.fonti.ufficioDa] || ''
-    : q.fonti.ufficioDa === 'cli' && q.fonti.motore.ultimi ? T.ufficio.notes.cliWithLast : T.ufficio.notes.full[q.fonti.ufficioDa]
-  const filtri = `<div class="filtri legenda"><button type="button" data-filtro-stato="" aria-pressed="${!filtro}"><i></i>${T.coda.all} <b>${tutti.length}</b></button>${fornitore ? `<button type="button" class="c-menta" data-vista="ufficio" data-stato="${e(filtro)}" data-fornitore="" aria-pressed="true" aria-label="${e(T.ufficio.onlyAria(nomeFornitore))}">${marchio(fornitore)}${T.ufficio.only}</button>` : ''}${stati.map((s) => `<button type="button" class="c-${chiave(s)}" data-filtro-stato="${s}" aria-pressed="${filtro === s}"><i></i>${dici(s)} <b>${conta(s)}</b></button>`).join('')}</div>`
+    : q.fonti.ufficioDa === 'cli' && q.fonti.motore.ultimi ? T.ufficio.notes.cliWithLast : (T.ufficio.notes.full[q.fonti.ufficioDa] || '') + (q.fonti.ufficioDa === 'motore' && CTX.presente(q) ? T.contesto.officeNote : '')
+  const filtri = `<div class="filtri legenda"><button type="button" data-filtro-stato="" aria-pressed="${!filtro}"><i></i>${T.coda.all} <b>${tutti.length}</b></button>${fornitore ? `<button type="button" class="c-menta" data-vista="ufficio" data-stato="${e(filtro)}" data-fornitore="" aria-pressed="true" aria-label="${e(T.ufficio.onlyAria(nomeFornitore))}">${marchio(fornitore, { loghi: conLoghi(q), dice: nomeFornitore })}${T.ufficio.only}</button>` : ''}${stati.map((s) => `<button type="button" class="c-${chiave(s)}" data-filtro-stato="${s}" aria-pressed="${filtro === s}"><i></i>${dici(s)} <b>${conta(s)}</b></button>`).join('')}</div>`
   const modo = `<div class="modo-ufficio" role="group" aria-label="${T.ufficio.howToShow}"><button type="button" data-ufficio-lista="" data-k="modo:mappa" aria-pressed="${!vista.lista}">${T.ufficio.map}</button><button type="button" data-ufficio-lista="1" data-k="modo:lista" aria-pressed="${Boolean(vista.lista)}">${T.ufficio.list}</button></div>`
   const sbx = inSandbox(q), conSandbox = sbx.presente && (sbx.vive.length || sbx.finite.length)
   const vuoteHtml = `${vuote.length ? `<h2>${T.ufficio.emptyRooms} <small class="num">${vuote.length}</small></h2><div class="vuote">${vuote.map((p) => `<span class="etichetta">${e(p.nome)} · ${plurale(p.schede.length, ...T.n.tab)}</span>`).join('')}</div>` : ''}`
@@ -1412,7 +1474,7 @@ export function ufficio(q, ora, vista = {}) {
     ${vuoteHtml}
     ${comeSiLegge(`${nota} ${T.ufficio.clickDesk}`)}`
   }
-  const stanze = piene.map((p) => ({ nome: p.nome, schede: p.schede.length, agenti: p.agenti.map((a) => ({ ...a, chiave: chiaveAgente(a, p.nome) })) })).sort((x, y) => x.nome.localeCompare(y.nome))
+  const stanze = piene.map((p) => ({ nome: p.nome, schede: p.schede.length, agenti: p.agenti.map((a) => ({ ...a, chiave: chiaveAgente(a, p.nome) })) })).sort((x, y) => postoStanza(x.nome) - postoStanza(y.nome) || x.nome.localeCompare(y.nome))
   // Chi è appena uscito resta un attimo nella sua stanza, per andarsene con la sua animazione.
   for (const u of vista.partiti || []) {
     const stanza = stanze.find((x) => x.nome === u.progetto)
@@ -1468,8 +1530,15 @@ export function ufficio(q, ora, vista = {}) {
  * avatar solo, che porta la sua chat più attiva: la chiave è il bot, così non esce e rientra quando cambia chat.
  */
 export const chiaveAgente = (a, progetto) => (a.bot ? `bot:${progetto}/${a.nome}` : a.terminale || `${progetto}/${a.nome}/${a.cartella || ''}`)
+/** Il posto di una stanza, prima dell'alfabeto. */
+const postoStanza = (nome) => {
+  const ordine = EDIZIONE.stanze || []
+  const n = String(nome).toLowerCase(), i = ordine.findIndex((k) => n.includes(k))
+  return i < 0 ? ordine.length : i
+}
 const SVEGLIO = (a) => a.stato === 'al lavoro' || a.stato === 'aspetta te' || a.stato === 'errore'
-const POSTO = { w: 50, h: 58, lato: 26 }, DIVANO = { w: 21, lato: 17 }
+/** Un posto alla scrivania; è più alto se sotto i nomi c'è il numero del contesto. */
+const POSTO = { w: 50, h: 58, hCtx: 66, lato: 26 }, DIVANO = { w: 21, lato: 17 }
 
 /**
  * Dove sta ogni cosa: le stanze in colonne (due nel pannello stretto, quattro in quello largo), ognuna
@@ -1481,6 +1550,7 @@ export function pianta(stanze, largo) {
   const w = (W - spazio * (colonne + 1)) / colonne
   const perRiga = Math.max(1, Math.floor((w - 10) / POSTO.w)), perDivano = Math.max(1, Math.floor((w - 10) / DIVANO.w))
   const alte = Array.from({ length: colonne }, () => spazio)
+  const altoPosto = CTX.nelleStanze(stanze) ? POSTO.hCtx : POSTO.h
   const messe = stanze.map((st) => {
     // Chi è nella sandbox sta sempre a una scrivania: sta eseguendo qualcosa, comunque lo veda il Motore.
     const seduto = (a) => SVEGLIO(a) || Boolean(a.sbx)
@@ -1488,13 +1558,13 @@ export function pianta(stanze, largo) {
     const righe = Math.ceil(svegli.length / perRiga), sedute = Math.ceil(quieti.length / perDivano)
     // Nella stanza recintata, sotto, una riga per ogni prova appena finita.
     const scritte = st.recinto ? (st.finite || []).length : 0
-    const h = 22 + righe * POSTO.h + (righe && sedute ? 7 : 0) + sedute * DIVANO.w + scritte * 13 + 8
+    const h = 22 + righe * altoPosto + (righe && sedute ? 7 : 0) + sedute * DIVANO.w + scritte * 13 + 8
     const c = alte.indexOf(Math.min(...alte))
     const x = spazio + c * (w + spazio), y = alte[c]
     alte[c] += h + spazio
-    const yDivano = y + 22 + righe * POSTO.h + (righe && sedute ? 7 : 0)
+    const yDivano = y + 22 + righe * altoPosto + (righe && sedute ? 7 : 0)
     const posti = [
-      ...svegli.map((a, i) => ({ a, seduto: true, lato: POSTO.lato, sx: x + 5 + (i % perRiga) * POSTO.w, sy: y + 22 + Math.floor(i / perRiga) * POSTO.h })).map((p) => ({ ...p, x: p.sx + (POSTO.w - POSTO.lato) / 2, y: p.sy + 16 })),
+      ...svegli.map((a, i) => ({ a, seduto: true, lato: POSTO.lato, sx: x + 5 + (i % perRiga) * POSTO.w, sy: y + 22 + Math.floor(i / perRiga) * altoPosto })).map((p) => ({ ...p, x: p.sx + (POSTO.w - POSTO.lato) / 2, y: p.sy + 16 })),
       ...quieti.map((a, i) => ({ a, seduto: false, lato: DIVANO.lato, sx: x + 5 + (i % perDivano) * DIVANO.w, sy: yDivano + Math.floor(i / perDivano) * DIVANO.w })).map((p) => ({ ...p, x: p.sx + 2, y: p.sy + 2 }))
     ]
     return { nome: st.nome, schede: st.schede, x, y, w, h, yDivano: sedute ? yDivano : null, righeDivano: sedute, posti, ...(st.recinto ? { recinto: true, vive: st.vive || [], finite: st.finite || [], yScritte: yDivano + sedute * DIVANO.w + 9 } : {}) }
@@ -1508,25 +1578,27 @@ function avatar(p, stanza, id, dati) {
   const k = chiave(a.stato), viva = SVEGLIO(a)
   const f = a.bot ? dati.fotoBot.get(a.nome.toLowerCase()) : null
   const faccia = a.bot
-    ? ritrattoSvg(f ? f.ico : a.nome, f ? f.foto : null, x, y, s, id, f ? f.sua : null, f ? f.emoji : null)
+    ? ritrattoSvg(f ? f.ico : a.nome, f ? f.foto : null, x, y, s, f ? f.sua : null, f ? f.emoji : null)
     : `<svg class="volto" x="${x}" y="${y}" width="${s}" height="${s}" viewBox="-3 -3 34 34" aria-hidden="true">${voltoDalNome(a.nome)}</svg>`
   const cx = x + s / 2
   // Chi lavora ha la scrivania davanti: il piano, lo schermo e tre tasti che battono.
   const tavolo = p.seduto ? `<rect class="tavolo" x="${cx - 17}" y="${y - 13}" width="34" height="9"/><rect class="schermo" x="${cx - 7}" y="${y - 14.5}" width="14" height="3"/>${k === 'lavoro' ? [0, 1, 2].map((i) => `<rect class="batte b${i}" x="${cx - 6 + i * 5}" y="${y - 8.5}" width="2.5" height="2.5"/>`).join('') : ''}` : ''
   const nuvola = k === 'aspetta' || k === 'errore' ? `<g class="nuvola"><rect x="${x + s - 5}" y="${y - 9}" width="12" height="12"/><text x="${x + s + 1}" y="${y + 0.6}" text-anchor="middle">${k === 'aspetta' ? '?' : '!'}</text></g>` : ''
   const sub = a.subAttivi ? `<g class="subs${a.vecchio !== undefined ? ' vecchi' : ''}">${Array.from({ length: Math.min(a.subAttivi, 3) }, (_, i) => `<circle cx="${x - 5}" cy="${y + 4 + i * 8}" r="2.8"/>`).join('')}${a.subAttivi > 3 ? `<text x="${x - 5}" y="${y + 33}" text-anchor="middle">+${a.subAttivi - 3}</text>` : ''}</g>` : ''
-  const nome = p.seduto ? `<text class="chi" x="${cx}" y="${y + s + 10}" text-anchor="middle">${e(tronca(a.nome, 9))}</text>` : ''
+  const ctx = a.esce ? null : ctxDi(a)
+  const metro = ctx ? CTX.metroAvatar(ctx, x, y, s) : ''
+  const nome = p.seduto ? `<text class="chi" x="${cx}" y="${y + s + 10}" text-anchor="middle">${e(tronca(a.nome, 9))}</text>${ctx ? CTX.numeroAvatar(ctx, cx, y + s + 19) : ''}` : ''
   const secondi = a.daSecondi ?? (a.da ? (dati.ora - a.da) / 1000 : null)
   const tipo = a.bot ? T.bot.tag : a.agente || T.ufficio.agent
   // Nella sandbox: il lucchetto sull'angolo, che si preme e apre la prova (col numero dei tentativi bloccati).
   const prove = a.esce ? null : a.sbx, pv = prove ? provaInVista(prove) : null
   const bloccati = prove ? prove.reduce((n, pr) => n + pr.bloccati, 0) : 0
-  const dice = [`${a.nome} · ${tipo}`, a.esce ? T.figlio.gone : `${dici(a.stato)}${secondi === null ? '' : T.tempo.forDur(durata(secondi))}`, pv ? T.sandbox.hover(pv.comando || pv.nome, bloccati) : '', a.stato === 'aspetta te' && a.domanda ? a.domanda : pv ? '' : a.dettaglio, a.subAttivi ? (a.vecchio !== undefined ? T.fermo.subsThen(plurale(a.subAttivi, ...T.n.subAgent)) : plurale(a.subAttivi, ...T.n.subAgentWorking)) : '', a.vecchio !== undefined && !a.esce ? T.fermo.avatar(Boolean(a.statoVecchio), oraDi(a.vecchio)) : '', a.esce ? '' : a.ospite ? T.sandbox.clickRun : pv ? T.sandbox.clickCardOrLock : T.hover.itsCard]
+  const dice = [`${a.nome} · ${tipo}`, a.esce ? T.figlio.gone : `${dici(a.stato)}${secondi === null ? '' : T.tempo.forDur(durata(secondi))}`, pv ? T.sandbox.hover(pv.comando || pv.nome, bloccati) : '', a.stato === 'aspetta te' && a.domanda ? a.domanda : pv ? '' : a.dettaglio, ctx ? CTX.riga1(ctx, a) : '', a.subAttivi ? (a.vecchio !== undefined ? T.fermo.subsThen(plurale(a.subAttivi, ...T.n.subAgent)) : plurale(a.subAttivi, ...T.n.subAgentWorking)) : '', a.vecchio !== undefined && !a.esce ? T.fermo.avatar(Boolean(a.statoVecchio), oraDi(a.vecchio)) : '', a.esce ? '' : a.ospite ? T.sandbox.clickRun : pv ? T.sandbox.clickCardOrLock : T.hover.itsCard]
   const mossa = a.esce ? ' esce' : (dati.passati || []).includes(a.chiave) ? ' entra-s' : dati.entrati.includes(a.chiave) ? ' entra' : ''
   const presa = `<rect class="presa" x="${x - 3}" y="${y - (p.seduto ? 15 : 2)}" width="${s + 6}" height="${s + (p.seduto ? 28 : 4)}"/>`
   const lucch = pv ? `<g class="lucch-m${bloccati ? ' blk' : ''}" data-prova="${e(pv.id)}"><rect x="${x + s - 6}" y="${y + s - 7}" width="12" height="12"/>${lucchetto(` x="${x + s - 4}" y="${y + s - 5}" width="8" height="8"`)}<rect class="lampo-b" data-blocchi="${e(pv.id)}" x="${x + s - 6}" y="${y + s - 7}" width="12" height="12"/></g>` : ''
   const cosaApre = a.ospite ? ` data-prova="${e(pv.id)}"${premibile('av:' + a.chiave, T.sandbox.guestAria(a.nome))}` : ` data-scegli="${e(a.chiave)}"${premibile('av:' + a.chiave, T.ufficio.avatarAria(a.nome, tipo, dici(a.stato), stanza.nome))}`
-  return `<g class="avatar c-${k}${viva ? ' viva' : ' quieta'}${a.statoVecchio ? ' stato-vecchio' : ''}${mossa}${dati.scelto === a.chiave ? ' scelto' : ''}"${a.esce ? ' aria-hidden="true"' : cosaApre}${info(dice)}>${tavolo}<rect class="sfondo" x="${x}" y="${y}" width="${s}" height="${s}"/>${faccia}<rect class="anello" x="${x}" y="${y}" width="${s}" height="${s}"/>${nuvola}${sub}${nome}${presa}${lucch}</g>`
+  return `<g class="avatar c-${k}${viva ? ' viva' : ' quieta'}${a.statoVecchio ? ' stato-vecchio' : ''}${mossa}${dati.scelto === a.chiave ? ' scelto' : ''}"${a.esce ? ' aria-hidden="true"' : cosaApre}${info(dice)}>${tavolo}<rect class="sfondo" x="${x}" y="${y}" width="${s}" height="${s}"/>${faccia}<rect class="anello" x="${x}" y="${y}" width="${s}" height="${s}"/>${metro}${nuvola}${sub}${nome}${presa}${lucch}</g>`
 }
 
 /**
@@ -1582,22 +1654,22 @@ function mappa(stanze, largo, dati) {
   }
   const tutti = pi.stanze.flatMap((st) => st.posti.map((p) => avatar(p, st, id, dati)))
   const quanti = pi.stanze.reduce((n, st) => n + st.posti.filter((p) => !p.a.esce).length, 0)
-  return `<svg class="${largo ? 'largo' : 'stretto'}" viewBox="0 0 ${pi.W} ${pi.H}" role="group" aria-label="${e(T.ufficio.mapAria(plurale(pi.stanze.length, ...T.n.room), plurale(quanti, ...T.n.agent)))}"><defs>${bicromia(id)}<pattern id="pav-${id}" width="8" height="8" patternUnits="userSpaceOnUse"><rect class="punto-p" x="3.5" y="3.5" width="1" height="1"/></pattern></defs>${pi.stanze.map(stanza).join('')}${impulsi}${tutti.join('')}</svg>`
+  return `<svg class="${largo ? 'largo' : 'stretto'}" viewBox="0 0 ${pi.W} ${pi.H}" role="group" aria-label="${e(T.ufficio.mapAria(plurale(pi.stanze.length, ...T.n.room), plurale(quanti, ...T.n.agent)))}"><defs><pattern id="pav-${id}" width="8" height="8" patternUnits="userSpaceOnUse"><rect class="punto-p" x="3.5" y="3.5" width="1" height="1"/></pattern></defs>${pi.stanze.map(stanza).join('')}${impulsi}${tutti.join('')}</svg>`
 }
 
 /** La scheda dell'avatar scelto: chi è, cosa sta facendo, le sue statistiche, e il tasto per andare da lui. */
 function schedaAgente(a, stanza, dati) {
   const k = chiave(a.stato)
   const bot = a.bot ? dati.q.bot.find((b) => b.nome.toLowerCase() === a.nome.toLowerCase()) : null
-  const bersaglio = (bot && chatDi(bot)) || { percorso: a.cartella, terminale: a.terminale }
+  const bersaglio = (bot && chatDi(bot)) || { percorso: a.cartella, terminale: a.terminale, server: a.server }
   const secondi = a.daSecondi ?? (a.da ? (dati.ora - a.da) / 1000 : null)
   const fa = a.stato === 'aspetta te' && a.domanda ? a.domanda : a.dettaglio
-  const tipo = a.bot ? T.bot.tag : fornitoreDi(a) === 'altri' ? a.agente || T.ufficio.agent : T.ufficio.agent
+  const tipo = cheCosa(a, dati.q)
   const figli = bot && (bot.figli || []).length ? `<p class="muto">${T.hover.startedAgents(plurale(bot.figli.length, ...T.n.agent), contaFigli(bot.figli).parole)}</p>` : ''
   const altro = [a.scheda && a.scheda !== a.nome ? T.ufficio.tab(a.scheda) : '', a.inSfondo ? T.ufficio.inBackground : '', !a.inOrca && !a.bot ? T.ufficio.outsideOrca : ''].filter(Boolean)
   const va = bersaglio.percorso || bersaglio.terminale ? `<button type="button" class="tasto"${azApri(bersaglio)}>${a.bot ? T.ufficio.openChat : a.terminale ? T.ufficio.openTerminal : T.ufficio.openInOrca} ›</button>` : `<span class="muto">${T.ufficio.noTab}</span>`
   return `<aside class="scheda-agente box c-${k}${SVEGLIO(a) ? ' acceso' : ''}" id="scheda-agente" aria-label="${e(a.nome)}"><span class="tag">${e(tipo)} · ${e(stanza)}</span><button type="button" class="chiudi" data-scegli="" data-k="scheda:chiudi" aria-label="${T.ufficio.closeCard}" title="${T.ufficio.close}">✕</button>
-    <div class="chi">${ritratto({ nome: a.nome, bot: a.bot, ...dati.fotoBot.get(a.nome.toLowerCase()), ...cartDi(a), sbx: a.sbx })}<div><div class="nome taglia" title="${e(a.nome)}">${e(a.nome)}</div><div class="s c-${k}">${segno(k)} ${e(dici(a.stato))}${secondi === null ? '' : T.tempo.forDur(durata(secondi))}${a.statoVecchio ? ` · ${T.fermo.notUpdated}` : ''}</div>${tastiSandbox(a.sbx, 'scheda')}${fa ? `<div class="fa">${e(fa)}</div>` : `<div class="fa muto">${T.ufficio.nothingToReport}</div>`}</div></div>
+    <div class="chi">${ritratto({ nome: a.nome, bot: a.bot, ...dati.fotoBot.get(a.nome.toLowerCase()), ...cartDi(a, dati.q), sbx: a.sbx, ctx: ctxDi(a) })}<div><div class="nome taglia" title="${e(a.nome)}">${e(a.nome)}</div>${numeroCtx(a, 'div')}<div class="s c-${k}">${segno(k)} ${e(dici(a.stato))}${secondi === null ? '' : T.tempo.forDur(durata(secondi))}${a.statoVecchio ? ` · ${T.fermo.notUpdated}` : ''}</div>${tastiSandbox(a.sbx, 'scheda')}${fa ? `<div class="fa">${e(fa)}</div>` : `<div class="fa muto">${T.ufficio.nothingToReport}</div>`}</div></div>
     ${statistiche(a, dati.ora)}${figli}${altro.length ? `<p class="meta">${altro.map((t) => `<span>${e(t)}</span>`).join('')}</p>` : ''}
     <p class="azioni">${va}</p></aside>`
 }
@@ -1622,3 +1694,5 @@ export function incroci(q) {
     ${soli.map(zona).join('') || `<p class="niente">${T.incroci.noOther}</p>`}
     ${comeSiLegge(T.incroci.rule)}`
 }
+
+CTX.usa({ azApri, chatDi, chiaveIcona, comeSiLegge, dici, durata, e, fa, fornitoreDi, gettoni, gruppiTabellone, info, oraDi, plurale, ritratto, suaDi })

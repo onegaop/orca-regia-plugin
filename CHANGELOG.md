@@ -1,5 +1,41 @@
 # Changelog
 
+## 0.9.1 (onegaop fork)
+
+- Merge upstream 0.9.1 while keeping the read-only workspace board, bounded refresh, CLI diagnostics and long-name layout.
+- View context-window usage from the optional state file. To include a paired server, opt in through the plugin settings.
+
+## 0.9.1 — 2026-11-30
+
+- The description of the plugin in the marketplace has been rewritten.
+
+## 0.9.0 — 2026-11-30
+
+This release brings fixes for Windows and Linux and support for paired Orca servers, most of them contributed by people who use Regia. Thank you to Simple-YU-268, wolverin0, pangpang778, CoolLoong and ryanlawyer.
+
+The original upstream release kept its existing capabilities and settings.
+
+### New
+
+- **Paired Orca servers.** Off until you turn them on in the new **Paired servers** menu at the bottom of the Overview. When on, each server's bots, items, workspaces, messages and automations show next to this computer's. A click or a choice about one of them goes to its server, or does nothing. A server that does not answer is named, keeps its bots and items on screen marked as not updated, and is left alone for a minute. Thanks to ryanlawyer (#1).
+- **Context windows**, if your state file carries them: a ring on each agent's and bot's picture (green below 60%, amber from 60%, red from 80%) with the number next to it, "context ≥80%" and "60-80%" in the scoreboard, and a Context view with everyone, fullest first. An agent without a number gets no ring: nothing is estimated. Without a state file, nothing changes. The README lists the fields the file needs, with an example.
+- **The CLI's name instead of the provider's**, when it is known and all of that provider's agents run it: on the agent's card, in the tooltips and in the scoreboard ("2 of 4 Claude Code agents working now"). No new logos.
+
+### Fixed
+
+- **Windows:** with Orca before 1.4.280 the plugin worker starts without `APPDATA` and `LOCALAPPDATA`, so every CLI call failed. They are now put back for the CLI, and the CLI is called by its full path. Choices sent to a bot use the same environment. Thanks to Simple-YU-268 (#3) and wolverin0 (#4).
+- **Windows:** bots' mascots are read from the Orca app wherever it is installed. Thanks to pangpang778 (#9).
+- **Linux:** the CLI is found in Orca's data folder, in the installed app, then as `orca-ide`. A plain `orca` is never run, because on Linux that is the GNOME screen reader. Thanks to CoolLoong (#5).
+- **A `bot list` that does not answer no longer takes the panel down.** The last full list stays on screen with an amber line saying how old it is, the list is asked again every minute in the background, and Refresh always asks again. Choices already sent are not forgotten in the meantime. Thanks to wolverin0 (#6).
+- **One slow bot no longer holds up the others:** its read is skipped for a minute and its last data stays. The queue's own reads are never skipped.
+- **"Data stalled"** in the status bar now needs every source to be down. With only the CLI silent, it warns that the queue may be out of date.
+- **If you clear the state file setting** while a view that needs it is open, the panel goes back to the Overview. A file that cannot be read for a moment keeps the view open and says so.
+
+### Not covered yet
+
+- Bots on a remote Orca server still show the drawn icon instead of their avatar, because Orca does not expose those pictures (#7).
+- Tested on macOS and in Linux virtual machines; not yet on real Windows and Linux desktops or with a real paired server. Reports are welcome.
+
 ## 0.8.9 (onegaop fork)
 
 - Open **Regia** in the current workspace's built-in Orca browser. A second click focuses its existing tab. Closing the tab lets the next click open a new one.

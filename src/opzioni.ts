@@ -1,6 +1,8 @@
 // What the person who installs the plugin can choose, and what the code falls back on when they
 // choose nothing. The plugin knows nothing about any particular setup: bots, projects and people come
 // from what Orca reports. Pure: no Node and no Orca in here.
+//
+// Overrides of these defaults, if any, are in `src/edizione.ts` and `panel/edizione.js`, and nowhere else.
 
 /** The plugin's display name, in the status bar, in notifications and in the panel. */
 export const NOME = 'Regia'
@@ -22,6 +24,9 @@ export type Opzioni = {
   corsie: string[]
   /** Other spellings of a project name (lower case, letters and digits only) → the name in `corsie`. Not a setting. */
   alias: Record<string, string>
+  /** Other ways to know the bot that holds the queue, when `codaBot` finds none: its home folder, then its name if no home is known. Not settings. */
+  codaCasa?: string
+  codaNome?: string
 }
 
 export const NEUTRE: Opzioni = { codaBot: '', leggiTitoli: true, corsie: [], alias: {} }
@@ -43,7 +48,7 @@ export type Impostazioni = Opzioni & {
   botAttesi: string[]
   /** Path to an optional JSON state file with model, effort, context and overlaps. Empty: the source is off. */
   fileStato: string
-  /** Path to the `orca` executable. Empty: Orca's default location, then `orca` on the PATH. */
+  /** Path to the Orca CLI executable. Empty: the CLI of the Orca app (see `eseguibiliCli`), then the PATH. */
   orca: string
   /** False: every animation is stopped, whatever the system says. */
   animazioni: boolean
@@ -68,4 +73,27 @@ export function impostazioniDa(s: Record<string, unknown> | null | undefined): I
     orca: testo(g.orcaCli, 400),
     animazioni: g.animations !== 'off'
   }
+}
+
+/** The overrides, worker side (`src/edizione.ts`). Every field is optional: an empty object is the plugin as it is. */
+export type Edizione = {
+  plugin?: string
+  voce?: string
+  comando?: string
+  chiavi?: readonly string[]
+  impostazioni?: (grezze: Record<string, unknown>) => Impostazioni
+  mittente?: string
+  oggettoScelta?: (numero: number) => string
+  corpoScelta?: (x: { numero: number; titolo: string; chiede: string; indice: number; quante: number; lettera: string; etichetta: string; multi: boolean; ora: string }) => string
+  scelteAllaCoda?: boolean
+  senzaServer?: boolean
+  mascotteNelPannello?: boolean
+  firme?: readonly { inizio: string; nome: string }[]
+  testi?: { ferma: string; fermaBreve: string; nonAggiornati: string; riavvia: string; nessuna: string }
+  automazioni?: (orca: any) => Promise<any[] | null>
+  leggi?: (dip: any) => Promise<Record<string, unknown>>
+  sessione?: (a: any, nomeBot: string | undefined) => Record<string, unknown>
+  completa?: (x: any, bot: any[], progetti: any[]) => { bot: any[]; progetti: any[]; quadro: Record<string, unknown> }
+  /** A register of sent queue choices shared with other processes that send them (see `RegistroScelte` in fonti.ts). */
+  registro?: (casa: string) => import('./fonti').RegistroScelte
 }

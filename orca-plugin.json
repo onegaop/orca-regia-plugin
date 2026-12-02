@@ -2,8 +2,8 @@
   "manifestVersion": 2,
   "id": "regia",
   "name": "Regia (onegaop fork)",
-  "version": "0.8.9",
-  "description": "A read-only control room for your Orca bots. Click Regia in the desktop status bar to open the live dashboard in your Orca workspace.",
+  "version": "0.9.1",
+  "description": "A read-only control room for your Orca bots. Click Regia in the desktop status bar to open the live dashboard in your Orca workspace. An optional state file shows context usage, and paired Orca servers are opt-in.",
   "author": {
     "name": "cryptosecco"
   },
@@ -163,9 +163,17 @@
         "maxLength": 400
       },
       {
+        "key": "pairedServers",
+        "title": "Paired Orca servers to read",
+        "description": "Enter the name of an Orca paired server, or * for all paired servers. Leave empty to keep this off.",
+        "type": "string",
+        "default": "",
+        "maxLength": 80
+      },
+      {
         "key": "orcaCli",
         "title": "Orca CLI executable",
-        "description": "Leave empty to use Orca's own CLI, then `orca` on the PATH.",
+        "description": "Leave empty to use Orca's own CLI, then the PATH (`orca-ide` on Linux).",
         "type": "string",
         "default": "",
         "maxLength": 400
