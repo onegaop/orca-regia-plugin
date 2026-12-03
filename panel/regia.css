@@ -598,7 +598,7 @@ h2 small.num { margin-left: auto; color: var(--testo); font-weight: 600; font-si
 .modo-ufficio button:hover { color: var(--testo); }
 .modo-ufficio button[aria-pressed="true"] { border-color: var(--menta); color: var(--menta); box-shadow: 1px 0 0 var(--menta); }
 .mappa { border: 1px solid var(--riga); background: var(--velo); padding: 0; }
-.mappa svg { display: block; width: 100%; height: auto; overflow: visible; }
+.mappa svg:not(.nome-avatar) { display: block; width: 100%; height: auto; overflow: visible; }
 .mappa > .largo { display: none; }
 .stanza-m .muro { fill: var(--pan); stroke: var(--riga); stroke-width: 1.5; }
 .stanza-m.viva .muro { stroke: var(--menta2); }

@@ -261,6 +261,51 @@ test("long CJK and unbroken Latin names stay in bounded SVG viewports at narrow 
   }
 })
 
+test('Office map fits neighboring long task titles into separate seats in both viewports', async () => {
+  const { ufficio } = await import('../panel/viste.js')
+  const q = quadro()
+  const titles = ['跨团队监控任务状态看板', 'LongUnbrokenTaskTitle']
+  const agent = q.progetti.flatMap((p) => p.agenti).find((a) => !a.bot)!
+  const agents = titles.map((nome, i) => ({ ...agent, nome, stato: 'al lavoro', terminale: `task-${i}` }))
+  for (const count of [1, 2]) {
+    q.progetti = [{ nome: 'Orca', schede: [], agenti: agents.slice(0, count) }]
+    const html = ufficio(q, NOW, { scelto: 'task-0' })
+    assert.ok(html.includes(`id="scheda-agente" aria-label="${titles[0]}"`))
+    const maps = html.split(/<svg class="(?:stretto|largo)"/).slice(1)
+    assert.equal(maps.length, 2)
+    for (const map of maps) {
+      const labels = [...map.matchAll(/<svg class="nome-avatar" x="(\d+)" y="(\d+)" width="(\d+)" height="(\d+)" overflow="hidden"><text class="chi"[^>]*>([^<]+)<\/text><\/svg>/g)]
+      assert.deepEqual(labels.map((label) => label[5]), ['跨团队…', 'LongUnb…'].slice(0, count))
+      for (let i = 0; i < count; i++) {
+        assert.ok(map.includes(`data-scegli="task-${i}"`))
+        assert.ok(map.includes(`data-info="${titles[i]} · `))
+      }
+      if (count === 2) {
+        assert.equal(labels[0][2], labels[1][2])
+        assert.ok(Number(labels[0][1]) + Number(labels[0][3]) < Number(labels[1][1]))
+      }
+    }
+  }
+  const agentsWithCtx = agents.map((a, i) => ({ ...a, contesto: i === 0 ? 140_000 : 170_000, finestra: 200_000 }))
+  q.progetti = [{ nome: 'Orca', schede: [], agenti: agentsWithCtx }]
+  const htmlCtx = ufficio(q, NOW, { scelto: 'task-0' })
+  const mapsCtx = htmlCtx.split(/<svg class="(?:stretto|largo)"/).slice(1)
+  assert.equal(mapsCtx.length, 2)
+  for (const map of mapsCtx) {
+    const entries = [...map.matchAll(/<svg class="nome-avatar" x="(\d+)" y="(\d+)" width="(\d+)" height="(\d+)" overflow="hidden"><text class="chi"[^>]*>([^<]+)<\/text><\/svg><text class="pct k-(?:ok|ambra|rosso)" x="(\d+)" y="(\d+)" text-anchor="middle">(\d+%)<\/text>/g)]
+    assert.equal(entries.length, 2)
+    assert.deepEqual(entries.map((m) => m[5]), ['跨团队…', 'LongUnb…'])
+    assert.deepEqual(entries.map((m) => m[8]), ['70%', '85%'])
+    assert.ok(Number(entries[0][1]) + Number(entries[0][3]) < Number(entries[1][1]))
+    for (const m of entries) {
+      const labelX = Number(m[1]), labelY = Number(m[2]), labelW = Number(m[3]), labelH = Number(m[4])
+      const pctX = Number(m[6]), pctY = Number(m[7])
+      assert.equal(pctX, labelX + labelW / 2)
+      assert.ok(pctY > labelY + labelH)
+    }
+  }
+})
+
 test("16 bots: fast data publishes while a query waits 10s and permanent faults back off", { timeout: 15_000 }, async () => {
   const f = finte()
   const bots = Array.from({ length: 16 }, (_, i) => ({

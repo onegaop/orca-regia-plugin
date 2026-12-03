@@ -1587,7 +1587,11 @@ function avatar(p, stanza, id, dati) {
   const sub = a.subAttivi ? `<g class="subs${a.vecchio !== undefined ? ' vecchi' : ''}">${Array.from({ length: Math.min(a.subAttivi, 3) }, (_, i) => `<circle cx="${x - 5}" cy="${y + 4 + i * 8}" r="2.8"/>`).join('')}${a.subAttivi > 3 ? `<text x="${x - 5}" y="${y + 33}" text-anchor="middle">+${a.subAttivi - 3}</text>` : ''}</g>` : ''
   const ctx = a.esce ? null : ctxDi(a)
   const metro = ctx ? CTX.metroAvatar(ctx, x, y, s) : ''
-  const nome = p.seduto ? `<text class="chi" x="${cx}" y="${y + s + 10}" text-anchor="middle">${e(tronca(a.nome, 9))}</text>${ctx ? CTX.numeroAvatar(ctx, cx, y + s + 19) : ''}` : ''
+  const larghezzaNome = POSTO.w - 4
+  // The viewport keeps wider fallback glyphs inside the desk's label area.
+  const nome = p.seduto
+    ? `<svg class="nome-avatar" x="${cx - larghezzaNome / 2}" y="${y + s}" width="${larghezzaNome}" height="14" overflow="hidden"><text class="chi" x="${larghezzaNome / 2}" y="10" text-anchor="middle">${e(spezza(a.nome, Math.floor(larghezzaNome / 4.8), 1)[0])}</text></svg>${ctx ? CTX.numeroAvatar(ctx, cx, y + s + 19) : ''}`
+    : ''
   const secondi = a.daSecondi ?? (a.da ? (dati.ora - a.da) / 1000 : null)
   const tipo = a.bot ? T.bot.tag : a.agente || T.ufficio.agent
   // Nella sandbox: il lucchetto sull'angolo, che si preme e apre la prova (col numero dei tentativi bloccati).
